@@ -1,0 +1,16 @@
+# Dependencies & build outputs
+node_modules/
+web/dist/
+*.tsbuildinfo
+
+# Compiled C++ test binaries
+tests/test_ecc.exe
+tests/test_ecc
+
+# Local tooling / OS artifacts
+.hallmark/
+.DS_Store
+Thumbs.db
+
+# Local Wi-Fi credentials (use config.example.h as template)
+firmware/galao_iot_mqtt/config.h

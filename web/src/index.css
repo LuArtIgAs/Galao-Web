@@ -1,0 +1,182 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-heading: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  @keyframes liquid-drift {
+    0% {
+      background-position: 0% 0%, 100% 100%, 0% 0%;
+    }
+    50% {
+      background-position: 30% 20%, 70% 80%, 0% 0%;
+    }
+    100% {
+      background-position: 0% 0%, 100% 100%, 0% 0%;
+    }
+  }
+}
+
+:root {
+  color-scheme: light;
+  --radius: 0.875rem;
+  --text-h2: 1.5rem;
+  --text-body: 0.9375rem;
+  --text-sm: 0.8125rem;
+
+  --background: oklch(98.4% 0.005 220);
+  --foreground: oklch(20% 0.035 245);
+  --card: oklch(99.2% 0.004 210);
+  --card-foreground: oklch(20% 0.035 245);
+  --popover: oklch(99.2% 0.004 210);
+  --popover-foreground: oklch(20% 0.035 245);
+  --primary: oklch(46% 0.13 226);
+  --primary-foreground: oklch(99% 0.003 95);
+  --secondary: oklch(94.5% 0.012 220);
+  --secondary-foreground: oklch(20% 0.035 245);
+  --muted: oklch(94% 0.014 222);
+  --muted-foreground: oklch(42% 0.025 238);
+  --accent: oklch(93% 0.03 216);
+  --accent-foreground: oklch(20% 0.035 245);
+  --destructive: oklch(48% 0.17 25);
+  --destructive-foreground: oklch(99% 0.003 95);
+  --border: oklch(86% 0.015 228);
+  --input: oklch(86% 0.015 228);
+  --ring: oklch(50% 0.14 226);
+
+  --liquid-glass-rim-width: 0.75px;
+  --liquid-glass-rim-light: rgba(255, 255, 255, 0.62);
+  --liquid-glass-rim-dark: rgba(15, 23, 42, 0.15);
+  --liquid-glass-rim-fade: 16%;
+
+  --stage-idle: oklch(88% 0.055 212);
+  --chart-rule: oklch(78% 0.02 228 / 0.55);
+  --chart-muted: oklch(38% 0.03 240);
+  --chart-accent: oklch(46% 0.14 226);
+  --chart-water-top: oklch(64% 0.13 216 / 0.42);
+  --chart-water-bottom: oklch(64% 0.13 216 / 0.04);
+  --chart-bad: oklch(48% 0.17 25);
+  --chart-warn: oklch(52% 0.15 70);
+  --chart-crit: oklch(50% 0.19 25);
+  --chart-paper: oklch(99% 0.004 210);
+}
+
+.dark {
+  color-scheme: dark;
+  --background: oklch(15% 0.028 242);
+  --foreground: oklch(96% 0.008 215);
+  --card: oklch(19% 0.03 242);
+  --card-foreground: oklch(96% 0.008 215);
+  --popover: oklch(18% 0.03 242);
+  --popover-foreground: oklch(96% 0.008 215);
+  --primary: oklch(70% 0.13 218);
+  --primary-foreground: oklch(14% 0.03 240);
+  --secondary: oklch(24% 0.03 240);
+  --secondary-foreground: oklch(95% 0.008 215);
+  --muted: oklch(24% 0.028 240);
+  --muted-foreground: oklch(78% 0.018 222);
+  --accent: oklch(27% 0.045 228);
+  --accent-foreground: oklch(96% 0.008 215);
+  --destructive: oklch(64% 0.18 25);
+  --destructive-foreground: oklch(98% 0.005 95);
+  --border: oklch(100% 0 0 / 0.16);
+  --input: oklch(100% 0 0 / 0.18);
+  --ring: oklch(70% 0.13 218);
+
+  --liquid-glass-rim-light: rgba(255, 255, 255, 0.3);
+  --liquid-glass-rim-dark: rgba(0, 0, 0, 0.36);
+
+  --stage-idle: oklch(24% 0.06 218);
+  --chart-rule: oklch(100% 0 0 / 0.14);
+  --chart-muted: oklch(80% 0.018 222);
+  --chart-accent: oklch(72% 0.13 214);
+  --chart-water-top: oklch(68% 0.13 214 / 0.36);
+  --chart-water-bottom: oklch(68% 0.13 214 / 0.02);
+  --chart-bad: oklch(68% 0.18 25);
+  --chart-warn: oklch(76% 0.14 75);
+  --chart-crit: oklch(66% 0.2 25);
+  --chart-paper: oklch(19% 0.03 242);
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  font-size: 16px;
+  color: var(--foreground);
+  overflow-x: clip;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+html {
+  background-color: var(--background);
+}
+
+body {
+  background-color: transparent;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.035em;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.refract-stage {
+  background-color: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+  }
+}
