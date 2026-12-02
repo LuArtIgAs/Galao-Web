@@ -15,6 +15,12 @@ export type MqttConnectionState =
 export type LogLevel = "ok" | "warn" | "err" | "info";
 export type ThemeMode = "light" | "dark";
 
+export interface GalaoDevice {
+  id: string;
+  name: string;
+  topicPrefix: string;
+}
+
 export interface GalaoSettings {
   brokerUrl: string;
   topicPrefix: string;
@@ -22,6 +28,10 @@ export interface GalaoSettings {
   password: string;
   alertThreshold: 0 | 5;
   soundEnabled: boolean;
+  rippleOnClick: boolean;
+  rippleOnHover: boolean;
+  devices: GalaoDevice[];
+  selectedDeviceId: string;
 }
 
 export interface NormalizedTelemetry {
@@ -67,13 +77,49 @@ export interface EventLogEntry {
   text: string;
 }
 
+export interface DeviceRuntimeState {
+  espOnline: boolean | null;
+  espIp: string;
+  espName: string;
+  espMac: string;
+  espWifiSsid: string;
+  espFw: string;
+  telemetry: NormalizedTelemetry | null;
+  lastValidLiters: number | null;
+  history: HistorySample[];
+  eventLog: EventLogEntry[];
+  alertAckForLevel: number | null;
+  lastAlertEpisodeKey: string | null;
+  lastLoggedSignature: string;
+}
+
+export interface DiscoveredDevice {
+  topicPrefix: string;
+  online: boolean;
+  ip: string;
+  name: string;
+  mac: string;
+  wifiSsid: string;
+  fw: string;
+}
+
+export const DEFAULT_DEVICE: GalaoDevice = {
+  id: "galao-1",
+  name: "Galão Principal",
+  topicPrefix: "ufpb/embarcados/galao20l",
+};
+
 export const DEFAULT_SETTINGS: GalaoSettings = {
   brokerUrl: "wss://broker.emqx.io:8084/mqtt",
-  topicPrefix: "ufpb/embarcados/galao20l",
+  topicPrefix: DEFAULT_DEVICE.topicPrefix,
   username: "",
   password: "",
   alertThreshold: 5,
   soundEnabled: false,
+  rippleOnClick: true,
+  rippleOnHover: false,
+  devices: [DEFAULT_DEVICE],
+  selectedDeviceId: DEFAULT_DEVICE.id,
 };
 
 export const SENSOR_GPIOS = ["GPIO 4", "GPIO 5", "GPIO 6", "GPIO 7"] as const;
@@ -84,11 +130,37 @@ export const SENSOR_LABELS = [
   "S4 (20 L, 100%)",
 ] as const;
 
+export function createEmptyDeviceState(): DeviceRuntimeState {
+  return {
+    espOnline: null,
+    espIp: "",
+    espName: "",
+    espMac: "",
+    espWifiSsid: "",
+    espFw: "",
+    telemetry: null,
+    lastValidLiters: null,
+    history: [],
+    eventLog: [],
+    alertAckForLevel: null,
+    lastAlertEpisodeKey: null,
+    lastLoggedSignature: "",
+  };
+}
+
 export function sanitizePrefix(prefix: string): string {
   if (!prefix || !prefix.trim()) {
-    return DEFAULT_SETTINGS.topicPrefix;
+    return DEFAULT_DEVICE.topicPrefix;
   }
   return prefix.trim().replace(/^\/+|\/+$/g, "");
+}
+
+export function getParentNamespace(prefix: string): string | null {
+  const parts = sanitizePrefix(prefix)
+    .split("/")
+    .filter(Boolean);
+  if (parts.length < 3) return null;
+  return parts.slice(0, -1).join("/");
 }
 
 export function getTopics(prefix: string) {

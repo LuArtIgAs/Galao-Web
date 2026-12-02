@@ -6,6 +6,8 @@ interface WaterRefractBackgroundProps {
   stagePaletteKey: StagePaletteKey;
   theme: ThemeMode;
   paused: boolean;
+  rippleOnClick: boolean;
+  rippleOnHover: boolean;
 }
 
 type Rgb = [number, number, number];
@@ -127,6 +129,59 @@ const DARK_FLUID_PALETTES: Record<StagePaletteKey, FluidPalette> = {
   },
 };
 
+const SIM_RES = 256;
+const CPU_RES = 128;
+const STEP_DT = 1 / 60;
+const PERTURBANCE = 0.035;
+
+const SIM_VERT_SHADER = `
+attribute vec2 p;
+varying vec2 vCoord;
+void main() {
+  vCoord = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}
+`;
+
+const DROP_FRAG_SHADER = `
+precision highp float;
+const float PI = 3.141592653589793;
+uniform sampler2D uTex;
+uniform vec2 uCenter;
+uniform float uRadius;
+uniform float uStrength;
+varying vec2 vCoord;
+void main() {
+  vec4 info = texture2D(uTex, vCoord);
+  float drop = max(0.0, 1.0 - length(uCenter * 0.5 + 0.5 - vCoord) / uRadius);
+  drop = 0.5 - cos(drop * PI) * 0.5;
+  info.r += drop * uStrength;
+  gl_FragColor = info;
+}
+`;
+
+const UPDATE_FRAG_SHADER = `
+precision highp float;
+uniform sampler2D uTex;
+uniform vec2 uDelta;
+varying vec2 vCoord;
+void main() {
+  vec4 info = texture2D(uTex, vCoord);
+  vec2 dx = vec2(uDelta.x, 0.0);
+  vec2 dy = vec2(0.0, uDelta.y);
+  float average = (
+    texture2D(uTex, vCoord - dx).r +
+    texture2D(uTex, vCoord - dy).r +
+    texture2D(uTex, vCoord + dx).r +
+    texture2D(uTex, vCoord + dy).r
+  ) * 0.25;
+  info.g += (average - info.r) * 2.0;
+  info.g *= 0.995;
+  info.r += info.g;
+  gl_FragColor = info;
+}
+`;
+
 const VERT_SHADER =
   "attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }";
 
@@ -139,8 +194,10 @@ uniform vec3 uShallow;
 uniform vec3 uDeep;
 uniform vec3 uCaustic;
 uniform float uStrength;
-uniform vec3 uRip[8];
-uniform float uClock;
+uniform sampler2D uRipples;
+uniform vec2 uRipDelta;
+uniform float uPerturbance;
+uniform float uRipEncoded;
 
 float hash(vec2 p){
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -205,29 +262,34 @@ float waterCaustic(vec2 p, float t){
   return min((c1 * 1.15 + c2 * 0.48) * mask, 1.45);
 }
 
+float readHeight(vec2 uv) {
+  float raw = texture2D(uRipples, clamp(uv, 0.0, 1.0)).r;
+  return mix(raw, raw * 2.0 - 1.0, uRipEncoded);
+}
+
 void main(){
   vec2 px = gl_FragCoord.xy / uDpr;
   vec2 size = uRes / uDpr;
-  vec2 uv = px / max(1.0, min(size.x, size.y));
+  float longestSide = max(1.0, max(size.x, size.y));
+  vec2 containerRatio = size / longestSide;
+  vec2 ndc = (gl_FragCoord.xy / max(vec2(1.0), uRes)) * 2.0 - 1.0;
+  vec2 ripplesCoord = ndc * containerRatio * 0.5 + 0.5;
   float t = uTime;
 
-  vec2 bend = vec2(0.0);
-  float glint = 0.0;
-  for (int i = 0; i < 8; i++) {
-    vec3 r = uRip[i];
-    float age = uClock - r.z;
-    if (r.z > 0.0 && age < 3.4) {
-      vec2 dv = px - r.xy;
-      float d = length(dv) + 0.001;
-      float front = d - age * 235.0;
-      float envelope = exp(-(front * front) / 9600.0) * exp(-age * 1.05) * exp(-d / 640.0);
-      float ring = sin(front * 0.085) * envelope;
-      bend += (dv / d) * ring;
-      glint += max(0.0, ring);
-    }
-  }
+  float h = readHeight(ripplesCoord);
+  float hX = readHeight(ripplesCoord + vec2(uRipDelta.x, 0.0));
+  float hY = readHeight(ripplesCoord + vec2(0.0, uRipDelta.y));
 
-  vec2 flow = (px + bend * 38.0) / 156.0;
+  vec3 dx = vec3(uRipDelta.x, hX - h, 0.0);
+  vec3 dy = vec3(0.0, hY - h, uRipDelta.y);
+  vec3 nCross = cross(dy, dx);
+  float nLen = length(nCross);
+  vec2 offset = nLen > 0.0000001 ? -(nCross / nLen).xz : vec2(0.0);
+  float specular = pow(max(0.0, dot(offset, normalize(vec2(-0.6, 1.0)))), 4.0);
+
+  vec2 refractedPx = px + offset * (uPerturbance * longestSide);
+  vec2 uvRefracted = refractedPx / max(1.0, min(size.x, size.y));
+  vec2 flow = refractedPx / 156.0;
   vec2 disp = vec2(0.022, 0.014);
   vec3 c = vec3(
     waterCaustic(flow + disp, t),
@@ -236,16 +298,17 @@ void main(){
   );
 
   // Correntes liquidas suaves de profundidade sem azulejos
-  float current = fbm(uv * 2.2 + fluidWarp(uv * 1.6, t) * 0.9 + vec2(t * 0.03, -t * 0.02));
+  float current = fbm(uvRefracted * 2.2 + fluidWarp(uvRefracted * 1.6, t) * 0.9 + vec2(t * 0.03, -t * 0.02));
   vec3 waterBody = mix(uDeep, uShallow, smoothstep(0.22, 0.82, current));
 
   // Feixe suave de luz diagonal vindo de cima
   float sunAngle = 0.78 + 0.34 * smoothstep(0.0, 1.0, (px.x / max(1.0, size.x)) * 0.45 + (px.y / max(1.0, size.y)) * 0.75);
   float radialGlow = 1.0 - smoothstep(0.0, 1.0, length((px / max(vec2(1.0), size)) - vec2(0.5, 0.48)) * 0.72);
 
-  vec3 col = waterBody * (0.94 + 0.08 * radialGlow + glint * 0.14);
+  vec3 col = waterBody * (0.94 + 0.08 * radialGlow);
+  col *= 1.0 - clamp(-h * 0.45, 0.0, 0.14);
   col += uCaustic * c * uStrength * sunAngle;
-  col += uCaustic * (glint * 0.16);
+  col += mix(vec3(1.0), uCaustic, 0.35) * specular * 0.72;
 
   gl_FragColor = vec4(min(col, vec3(1.0)), 1.0);
 }
@@ -263,16 +326,75 @@ function lerpRgb(curr: Rgb, target: Rgb, k: number): Rgb {
   ];
 }
 
+function linkProgram(
+  gl: WebGLRenderingContext,
+  vertSrc: string,
+  fragSrc: string
+): { prog: WebGLProgram; vs: WebGLShader; fs: WebGLShader } | null {
+  const compile = (type: number, source: string) => {
+    const shader = gl.createShader(type);
+    if (!shader) return null;
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      gl.deleteShader(shader);
+      return null;
+    }
+    return shader;
+  };
+
+  const vs = compile(gl.VERTEX_SHADER, vertSrc);
+  const fs = compile(gl.FRAGMENT_SHADER, fragSrc);
+  if (!vs || !fs) {
+    if (vs) gl.deleteShader(vs);
+    if (fs) gl.deleteShader(fs);
+    return null;
+  }
+
+  const prog = gl.createProgram();
+  if (!prog) {
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    return null;
+  }
+
+  gl.attachShader(prog, vs);
+  gl.attachShader(prog, fs);
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    gl.deleteProgram(prog);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    return null;
+  }
+
+  return { prog, vs, fs };
+}
+
 export function WaterRefractBackground({
   stagePaletteKey,
   theme,
   paused,
+  rippleOnClick,
+  rippleOnHover,
 }: WaterRefractBackgroundProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isReady, setIsReady] = useState(false);
 
-  const propsRef = useRef({ stagePaletteKey, theme, paused });
-  propsRef.current = { stagePaletteKey, theme, paused };
+  const propsRef = useRef({
+    stagePaletteKey,
+    theme,
+    paused,
+    rippleOnClick,
+    rippleOnHover,
+  });
+  propsRef.current = {
+    stagePaletteKey,
+    theme,
+    paused,
+    rippleOnClick,
+    rippleOnHover,
+  };
 
   const currentPaletteRef = useRef<FluidPalette>({
     shallow: [...LIGHT_FLUID_PALETTES[stagePaletteKey].shallow] as Rgb,
@@ -294,71 +416,291 @@ export function WaterRefractBackground({
     });
     if (!gl) return;
 
-    const compileShader = (type: number, source: string) => {
-      const shader = gl.createShader(type);
-      if (!shader) return null;
-      gl.shaderSource(shader, source);
-      gl.compileShader(shader);
-      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-        gl.deleteShader(shader);
-        return null;
-      }
-      return shader;
-    };
-
-    const vs = compileShader(gl.VERTEX_SHADER, VERT_SHADER);
-    const fs = compileShader(gl.FRAGMENT_SHADER, FRAG_SHADER);
-    if (!vs || !fs) {
-      if (vs) gl.deleteShader(vs);
-      if (fs) gl.deleteShader(fs);
-      return;
-    }
-
-    const prog = gl.createProgram();
-    if (!prog) {
-      gl.deleteShader(vs);
-      gl.deleteShader(fs);
-      return;
-    }
-
-    gl.attachShader(prog, vs);
-    gl.attachShader(prog, fs);
-    gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-      gl.deleteProgram(prog);
-      gl.deleteShader(vs);
-      gl.deleteShader(fs);
-      return;
-    }
-
-    gl.useProgram(prog);
+    const mainBundle = linkProgram(gl, VERT_SHADER, FRAG_SHADER);
+    if (!mainBundle) return;
+    const dropBundle = linkProgram(gl, SIM_VERT_SHADER, DROP_FRAG_SHADER);
+    const updateBundle = linkProgram(gl, SIM_VERT_SHADER, UPDATE_FRAG_SHADER);
 
     const buf = gl.createBuffer();
+    if (!buf) return;
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(
       gl.ARRAY_BUFFER,
-      new Float32Array([-1, -1, 3, -1, -1, 3]),
+      new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
       gl.STATIC_DRAW
     );
 
-    const posLoc = gl.getAttribLocation(prog, "p");
-    gl.enableVertexAttribArray(posLoc);
-    gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
-
-    const uniforms = {
-      uRes: gl.getUniformLocation(prog, "uRes"),
-      uDpr: gl.getUniformLocation(prog, "uDpr"),
-      uTime: gl.getUniformLocation(prog, "uTime"),
-      uShallow: gl.getUniformLocation(prog, "uShallow"),
-      uDeep: gl.getUniformLocation(prog, "uDeep"),
-      uCaustic: gl.getUniformLocation(prog, "uCaustic"),
-      uStrength: gl.getUniformLocation(prog, "uStrength"),
-      uRip: gl.getUniformLocation(prog, "uRip"),
-      uClock: gl.getUniformLocation(prog, "uClock"),
+    const bindQuadAttrib = (prog: WebGLProgram) => {
+      const loc = gl.getAttribLocation(prog, "p");
+      if (loc >= 0) {
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      }
     };
 
-    const rip = new Float32Array(24);
-    let ripN = 0;
+    const uniforms = {
+      uRes: gl.getUniformLocation(mainBundle.prog, "uRes"),
+      uDpr: gl.getUniformLocation(mainBundle.prog, "uDpr"),
+      uTime: gl.getUniformLocation(mainBundle.prog, "uTime"),
+      uShallow: gl.getUniformLocation(mainBundle.prog, "uShallow"),
+      uDeep: gl.getUniformLocation(mainBundle.prog, "uDeep"),
+      uCaustic: gl.getUniformLocation(mainBundle.prog, "uCaustic"),
+      uStrength: gl.getUniformLocation(mainBundle.prog, "uStrength"),
+      uRipples: gl.getUniformLocation(mainBundle.prog, "uRipples"),
+      uRipDelta: gl.getUniformLocation(mainBundle.prog, "uRipDelta"),
+      uPerturbance: gl.getUniformLocation(mainBundle.prog, "uPerturbance"),
+      uRipEncoded: gl.getUniformLocation(mainBundle.prog, "uRipEncoded"),
+    };
+
+    const dropUniforms = dropBundle
+      ? {
+          uTex: gl.getUniformLocation(dropBundle.prog, "uTex"),
+          uCenter: gl.getUniformLocation(dropBundle.prog, "uCenter"),
+          uRadius: gl.getUniformLocation(dropBundle.prog, "uRadius"),
+          uStrength: gl.getUniformLocation(dropBundle.prog, "uStrength"),
+        }
+      : null;
+
+    const updateUniforms = updateBundle
+      ? {
+          uTex: gl.getUniformLocation(updateBundle.prog, "uTex"),
+          uDelta: gl.getUniformLocation(updateBundle.prog, "uDelta"),
+        }
+      : null;
+
+    const pingTextures: (WebGLTexture | null)[] = [null, null];
+    const pingFbos: (WebGLFramebuffer | null)[] = [null, null];
+    let useGpuSim = false;
+    let simReadIdx = 0;
+
+    const createSimTarget = (texType: number, linearFilter: boolean) => {
+      const filter = linearFilter ? gl.LINEAR : gl.NEAREST;
+      for (let i = 0; i < 2; i++) {
+        const tex = gl.createTexture();
+        const fbo = gl.createFramebuffer();
+        if (!tex || !fbo) {
+          if (tex) gl.deleteTexture(tex);
+          if (fbo) gl.deleteFramebuffer(fbo);
+          return false;
+        }
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          gl.RGBA,
+          SIM_RES,
+          SIM_RES,
+          0,
+          gl.RGBA,
+          texType,
+          null
+        );
+
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.framebufferTexture2D(
+          gl.FRAMEBUFFER,
+          gl.COLOR_ATTACHMENT0,
+          gl.TEXTURE_2D,
+          tex,
+          0
+        );
+
+        if (
+          gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE
+        ) {
+          gl.deleteTexture(tex);
+          gl.deleteFramebuffer(fbo);
+          for (let j = 0; j < i; j++) {
+            if (pingTextures[j]) gl.deleteTexture(pingTextures[j]);
+            if (pingFbos[j]) gl.deleteFramebuffer(pingFbos[j]);
+            pingTextures[j] = null;
+            pingFbos[j] = null;
+          }
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          return false;
+        }
+
+        pingTextures[i] = tex;
+        pingFbos[i] = fbo;
+      }
+
+      for (let i = 0; i < 2; i++) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, pingFbos[i]);
+        gl.viewport(0, 0, SIM_RES, SIM_RES);
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return true;
+    };
+
+    if (dropBundle && updateBundle) {
+      const floatExt = gl.getExtension("OES_texture_float");
+      if (floatExt) {
+        const floatLinear = Boolean(gl.getExtension("OES_texture_float_linear"));
+        useGpuSim = createSimTarget(gl.FLOAT, floatLinear);
+      }
+      if (!useGpuSim) {
+        const halfExt = gl.getExtension("OES_texture_half_float");
+        if (halfExt) {
+          const halfLinear = Boolean(
+            gl.getExtension("OES_texture_half_float_linear")
+          );
+          useGpuSim = createSimTarget(halfExt.HALF_FLOAT_OES, halfLinear);
+        }
+      }
+    }
+
+    // Fallback CPU 128x128 caso FBO float/half-float nao seja renderizavel
+    let cpuTex: WebGLTexture | null = null;
+    let cpuH: Float32Array | null = null;
+    let cpuV: Float32Array | null = null;
+    let cpuPixels: Uint8Array | null = null;
+
+    if (!useGpuSim) {
+      cpuH = new Float32Array(CPU_RES * CPU_RES);
+      cpuV = new Float32Array(CPU_RES * CPU_RES);
+      cpuPixels = new Uint8Array(CPU_RES * CPU_RES * 4);
+      for (let i = 0; i < CPU_RES * CPU_RES; i++) {
+        const o = i * 4;
+        cpuPixels[o] = 128;
+        cpuPixels[o + 1] = 128;
+        cpuPixels[o + 2] = 0;
+        cpuPixels[o + 3] = 255;
+      }
+      cpuTex = gl.createTexture();
+      if (cpuTex) {
+        gl.bindTexture(gl.TEXTURE_2D, cpuTex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          gl.RGBA,
+          CPU_RES,
+          CPU_RES,
+          0,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          cpuPixels
+        );
+      }
+    }
+
+    const activeDelta = useGpuSim ? 1 / SIM_RES : 1 / CPU_RES;
+
+    const dropSim = (
+      centerX: number,
+      centerY: number,
+      radiusNorm: number,
+      strength: number
+    ) => {
+      if (radiusNorm <= 0) return;
+
+      if (useGpuSim && dropBundle && dropUniforms) {
+        const writeIdx = 1 - simReadIdx;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, pingFbos[writeIdx]);
+        gl.viewport(0, 0, SIM_RES, SIM_RES);
+        gl.useProgram(dropBundle.prog);
+        bindQuadAttrib(dropBundle.prog);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, pingTextures[simReadIdx]);
+        gl.uniform1i(dropUniforms.uTex, 0);
+        gl.uniform2f(dropUniforms.uCenter, centerX, centerY);
+        gl.uniform1f(dropUniforms.uRadius, radiusNorm);
+        gl.uniform1f(dropUniforms.uStrength, strength);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        simReadIdx = writeIdx;
+        return;
+      }
+
+      if (cpuH) {
+        const cx = centerX * 0.5 + 0.5;
+        const cy = centerY * 0.5 + 0.5;
+        const minX = Math.max(0, Math.floor((cx - radiusNorm) * CPU_RES));
+        const maxX = Math.min(CPU_RES - 1, Math.ceil((cx + radiusNorm) * CPU_RES));
+        const minY = Math.max(0, Math.floor((cy - radiusNorm) * CPU_RES));
+        const maxY = Math.min(CPU_RES - 1, Math.ceil((cy + radiusNorm) * CPU_RES));
+
+        for (let py = minY; py <= maxY; py++) {
+          const v = (py + 0.5) / CPU_RES;
+          for (let px = minX; px <= maxX; px++) {
+            const u = (px + 0.5) / CPU_RES;
+            const dist = Math.hypot(cx - u, cy - v);
+            const drop = Math.max(0, 1 - dist / radiusNorm);
+            if (drop > 0) {
+              const bell = 0.5 - Math.cos(drop * Math.PI) * 0.5;
+              cpuH[py * CPU_RES + px] += bell * strength;
+            }
+          }
+        }
+      }
+    };
+
+    const stepSim = () => {
+      if (useGpuSim && updateBundle && updateUniforms) {
+        const writeIdx = 1 - simReadIdx;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, pingFbos[writeIdx]);
+        gl.viewport(0, 0, SIM_RES, SIM_RES);
+        gl.useProgram(updateBundle.prog);
+        bindQuadAttrib(updateBundle.prog);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, pingTextures[simReadIdx]);
+        gl.uniform1i(updateUniforms.uTex, 0);
+        gl.uniform2f(updateUniforms.uDelta, 1 / SIM_RES, 1 / SIM_RES);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        simReadIdx = writeIdx;
+        return;
+      }
+
+      if (cpuH && cpuV && cpuPixels && cpuTex) {
+        for (let y = 0; y < CPU_RES; y++) {
+          const yUp = y > 0 ? y - 1 : 0;
+          const yDn = y < CPU_RES - 1 ? y + 1 : CPU_RES - 1;
+          for (let x = 0; x < CPU_RES; x++) {
+            const xLt = x > 0 ? x - 1 : 0;
+            const xRt = x < CPU_RES - 1 ? x + 1 : CPU_RES - 1;
+            const idx = y * CPU_RES + x;
+            const avg =
+              (cpuH[y * CPU_RES + xLt] +
+                cpuH[yUp * CPU_RES + x] +
+                cpuH[y * CPU_RES + xRt] +
+                cpuH[yDn * CPU_RES + x]) *
+              0.25;
+            cpuV[idx] = (cpuV[idx] + (avg - cpuH[idx]) * 2.0) * 0.995;
+          }
+        }
+        for (let i = 0; i < CPU_RES * CPU_RES; i++) {
+          cpuH[i] += cpuV[i];
+          const encoded = Math.max(
+            0,
+            Math.min(255, Math.round((cpuH[i] * 0.5 + 0.5) * 255))
+          );
+          cpuPixels[i * 4] = encoded;
+        }
+        gl.bindTexture(gl.TEXTURE_2D, cpuTex);
+        gl.texSubImage2D(
+          gl.TEXTURE_2D,
+          0,
+          0,
+          0,
+          CPU_RES,
+          CPU_RES,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          cpuPixels
+        );
+      }
+    };
+
     let dpr = 1;
     let width = 0;
     let height = 0;
@@ -379,7 +721,6 @@ export function WaterRefractBackground({
         width = nextW;
         height = nextH;
         dpr = nextDpr;
-        gl.viewport(0, 0, width, height);
       }
     };
 
@@ -389,7 +730,7 @@ export function WaterRefractBackground({
     };
 
     const draw = (timeSec: number, dt: number, snapPalette = false) => {
-      if (!gl || width === 0 || height === 0) return;
+      if (width === 0 || height === 0) return;
 
       const target = getTargetPalette();
       const curr = currentPaletteRef.current;
@@ -406,6 +747,21 @@ export function WaterRefractBackground({
         curr.strength = lerp(curr.strength, target.strength, k);
       }
 
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, width, height);
+      gl.useProgram(mainBundle.prog);
+      bindQuadAttrib(mainBundle.prog);
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(
+        gl.TEXTURE_2D,
+        useGpuSim ? pingTextures[simReadIdx] : cpuTex
+      );
+      gl.uniform1i(uniforms.uRipples, 0);
+      gl.uniform2f(uniforms.uRipDelta, activeDelta, activeDelta);
+      gl.uniform1f(uniforms.uPerturbance, PERTURBANCE);
+      gl.uniform1f(uniforms.uRipEncoded, useGpuSim ? 0.0 : 1.0);
+
       gl.uniform2f(uniforms.uRes, width, height);
       gl.uniform1f(uniforms.uDpr, dpr);
       gl.uniform1f(uniforms.uTime, timeSec);
@@ -413,10 +769,8 @@ export function WaterRefractBackground({
       gl.uniform3fv(uniforms.uDeep, curr.deep);
       gl.uniform3fv(uniforms.uCaustic, curr.caustic);
       gl.uniform1f(uniforms.uStrength, curr.strength);
-      gl.uniform1f(uniforms.uClock, performance.now() / 1000);
-      gl.uniform3fv(uniforms.uRip, rip);
 
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       if (!drawn) {
         drawn = true;
         setIsReady(true);
@@ -427,10 +781,22 @@ export function WaterRefractBackground({
     let rafId = 0;
     let lastNow = start;
     let frozenTime = 12;
+    let simAccum = 0;
 
     const frame = (now: number) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
       lastNow = now;
+      simAccum += dt;
+      let steps = 0;
+      while (simAccum >= STEP_DT && steps < 2) {
+        stepSim();
+        simAccum -= STEP_DT;
+        steps++;
+      }
+      if (steps === 2 && simAccum > STEP_DT) {
+        simAccum = 0;
+      }
+
       const t = 12 + ((now - start) / 1000) * 0.45;
       frozenTime = t;
       draw(t, dt, false);
@@ -451,6 +817,7 @@ export function WaterRefractBackground({
         draw(reduce ? 12 : frozenTime, 0.016, snap);
       } else if (!rafId && !document.hidden) {
         lastNow = performance.now();
+        simAccum = 0;
         rafId = requestAnimationFrame(frame);
       }
     };
@@ -461,20 +828,45 @@ export function WaterRefractBackground({
       rafId = requestAnimationFrame(frame);
     }
 
-    const dropRipple = (e: PointerEvent) => {
+    const dropAtClient = (
+      clientX: number,
+      clientY: number,
+      radiusPx: number,
+      strength: number
+    ) => {
       if (reduce || propsRef.current.paused) return;
-      const now = performance.now();
       const rect = canvas.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const y = rect.bottom - e.clientY;
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const x = clientX - rect.left;
+      const y = rect.bottom - clientY;
       if (x < 0 || y < 0 || x > rect.width || y > rect.height) return;
-      const idx = (ripN++ % 8) * 3;
-      rip[idx] = x;
-      rip[idx + 1] = y;
-      rip[idx + 2] = now / 1000;
+
+      const longestSide = Math.max(rect.width, rect.height);
+      const centerX = (2 * x - rect.width) / longestSide;
+      const centerY = (2 * y - rect.height) / longestSide;
+      const radiusNorm = radiusPx / longestSide;
+      dropSim(centerX, centerY, radiusNorm, strength);
     };
 
-    const handlePointerDown = (e: PointerEvent) => dropRipple(e);
+    const handlePointerDown = (e: PointerEvent) => {
+      if (!propsRef.current.rippleOnClick) return;
+      dropAtClient(e.clientX, e.clientY, 30, 0.14);
+    };
+
+    let lastHoverTs = 0;
+    let lastHoverX = -999;
+    let lastHoverY = -999;
+    const handlePointerMove = (e: PointerEvent) => {
+      if (!propsRef.current.rippleOnHover) return;
+      const now = performance.now();
+      const dx = e.clientX - lastHoverX;
+      const dy = e.clientY - lastHoverY;
+      if (now - lastHoverTs < 14 && dx * dx + dy * dy < 9) return;
+      lastHoverTs = now;
+      lastHoverX = e.clientX;
+      lastHoverY = e.clientY;
+      dropAtClient(e.clientX, e.clientY, 20, 0.014);
+    };
 
     const handleVisibilityChange = () => {
       if (reduce || propsRef.current.paused) return;
@@ -485,6 +877,7 @@ export function WaterRefractBackground({
         }
       } else if (!rafId) {
         lastNow = performance.now();
+        simAccum = 0;
         rafId = requestAnimationFrame(frame);
       }
     };
@@ -501,6 +894,7 @@ export function WaterRefractBackground({
     };
 
     window.addEventListener("pointerdown", handlePointerDown, { passive: true });
+    window.addEventListener("pointermove", handlePointerMove, { passive: true });
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("resize", handleResize);
 
@@ -509,12 +903,28 @@ export function WaterRefractBackground({
       if (rafId) cancelAnimationFrame(rafId);
       window.clearTimeout(resizeTimer);
       window.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("pointermove", handlePointerMove);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("resize", handleResize);
+
+      for (let i = 0; i < 2; i++) {
+        if (pingTextures[i]) gl.deleteTexture(pingTextures[i]);
+        if (pingFbos[i]) gl.deleteFramebuffer(pingFbos[i]);
+      }
+      if (cpuTex) gl.deleteTexture(cpuTex);
       gl.deleteBuffer(buf);
-      gl.deleteProgram(prog);
-      gl.deleteShader(vs);
-      gl.deleteShader(fs);
+
+      const cleanupBundle = (
+        bundle: { prog: WebGLProgram; vs: WebGLShader; fs: WebGLShader } | null
+      ) => {
+        if (!bundle) return;
+        gl.deleteProgram(bundle.prog);
+        gl.deleteShader(bundle.vs);
+        gl.deleteShader(bundle.fs);
+      };
+      cleanupBundle(mainBundle);
+      cleanupBundle(dropBundle);
+      cleanupBundle(updateBundle);
     };
   }, []);
 

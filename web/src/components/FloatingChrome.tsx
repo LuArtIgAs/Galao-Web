@@ -7,13 +7,31 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import type { MqttConnectionState } from "@/lib/mqttTypes";
+import type {
+  DeviceRuntimeState,
+  DiscoveredDevice,
+  GalaoDevice,
+  MqttConnectionState,
+} from "@/lib/mqttTypes";
 import { cn } from "@/lib/utils";
+import { DeviceSelector } from "./DeviceSelector";
 
 interface FloatingChromeProps {
   mqttState: MqttConnectionState;
   espOnline: boolean | null;
   espIp: string;
+  devices: readonly GalaoDevice[];
+  selectedDevice: GalaoDevice;
+  deviceStates: Record<string, DeviceRuntimeState>;
+  discoveredDevices: readonly DiscoveredDevice[];
+  alertThreshold: 0 | 5;
+  onSelectDevice: (id: string) => void;
+  onAddDevice: (
+    name: string,
+    topicPrefix: string
+  ) => { ok: boolean; error?: string };
+  onRemoveDevice: (id: string) => void;
+  onIdentifyPrefix: (topicPrefix: string, deviceId?: string) => void;
   onOpenSettings: () => void;
 }
 
@@ -21,6 +39,15 @@ export function FloatingChrome({
   mqttState,
   espOnline,
   espIp,
+  devices,
+  selectedDevice,
+  deviceStates,
+  discoveredDevices,
+  alertThreshold,
+  onSelectDevice,
+  onAddDevice,
+  onRemoveDevice,
+  onIdentifyPrefix,
   onOpenSettings,
 }: FloatingChromeProps) {
   const mqttLabel =
@@ -67,6 +94,19 @@ export function FloatingChrome({
 
   return (
     <>
+      {/* Seletor multi-galao no canto superior esquerdo */}
+      <DeviceSelector
+        devices={devices}
+        selectedDevice={selectedDevice}
+        deviceStates={deviceStates}
+        discoveredDevices={discoveredDevices}
+        alertThreshold={alertThreshold}
+        onSelectDevice={onSelectDevice}
+        onAddDevice={onAddDevice}
+        onRemoveDevice={onRemoveDevice}
+        onIdentifyPrefix={onIdentifyPrefix}
+      />
+
       {/* Botao fixo de Configuracoes no canto superior direito */}
       <div className="fixed top-5 right-5 z-40">
         <GlassIcon
@@ -83,12 +123,12 @@ export function FloatingChrome({
       </div>
 
       {/* Bolinha unica de status no canto inferior direito com tooltip ao passar o mouse */}
-      <div className="fixed bottom-5 right-5 z-40">
+      <div className="fixed right-5 bottom-5 z-40">
         <TooltipProvider delay={80}>
           <Tooltip>
             <TooltipTrigger
               id="status-orb-trigger"
-              aria-label={`${mqttLabel}, ${espLabel}`}
+              aria-label={`${selectedDevice.name}, ${mqttLabel}, ${espLabel}`}
               className="cursor-pointer rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
               render={
                 <button
@@ -119,11 +159,14 @@ export function FloatingChrome({
               showArrow={false}
               className="flex flex-col items-start gap-1.5 rounded-2xl border border-white/45 bg-white/84 px-3.5 py-2.5 text-[13px] text-foreground shadow-xl backdrop-blur-xl dark:border-white/15 dark:bg-slate-900/88 dark:text-slate-100"
             >
+              <div className="font-semibold whitespace-nowrap text-foreground">
+                {selectedDevice.name}
+              </div>
               <div className="flex items-center gap-2 font-medium whitespace-nowrap">
                 <span className={cn("size-2 rounded-full", mqttDotClass)} />
                 <span id="mqtt-status-text">{mqttLabel}</span>
               </div>
-              <div className="flex items-center gap-2 font-medium whitespace-nowrap num">
+              <div className="num flex items-center gap-2 font-medium whitespace-nowrap">
                 <span className={cn("size-2 rounded-full", espDotClass)} />
                 <span id="esp-status-text">{espLabel}</span>
               </div>

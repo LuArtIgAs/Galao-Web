@@ -5,6 +5,7 @@
 #include "../firmware/galao_iot_mqtt/config.h"
 #include "../firmware/galao_iot_mqtt/error_correction.h"
 #include "../firmware/galao_iot_mqtt/cmd_parser.h"
+#include "../firmware/galao_iot_mqtt/provisioning_logic.h"
 
 using namespace galao;
 
@@ -256,6 +257,29 @@ static void testCommandParser() {
     assert(c3.hasPublishInterval && c3.publishIntervalMs == 60000);
     assert(c3.hasAction && c3.action == CommandAction::REFRESH);
 
+    // Novos comandos de identificacao, nome, Wi-Fi e portal AP
+    const char* provIdentify = "{\"action\":\"identify\",\"device_name\":\"Galao Principal\"}";
+    RemoteCommand p1 = parseRemoteCommand(provIdentify, strlen(provIdentify));
+    assert(p1.validJson == true);
+    assert(p1.hasAction && p1.action == CommandAction::IDENTIFY);
+    assert(p1.hasDeviceName && strcmp(p1.deviceName, "Galao Principal") == 0);
+
+    // Teste UTF-8 direto + acoes wifi_portal / reset_wifi + campos wifi/namespace
+    const char* provUtf8 = "{\"action\":\"wifi_portal\",\"name\":\"Galão Copa\",\"wifi_ssid\":\"MinhaRede\",\"wifi_pass\":\"Senha123\",\"mqtt_namespace\":\"ufpb/bloco_a\"}";
+    RemoteCommand p2 = parseRemoteCommand(provUtf8, strlen(provUtf8));
+    assert(p2.validJson == true);
+    assert(p2.hasAction && p2.action == CommandAction::WIFI_PORTAL);
+    assert(p2.hasDeviceName && strcmp(p2.deviceName, "Galão Copa") == 0);
+    assert(p2.hasWifiSsid && strcmp(p2.wifiSsid, "MinhaRede") == 0);
+    assert(p2.hasWifiPass && strcmp(p2.wifiPass, "Senha123") == 0);
+    assert(p2.hasMqttNamespace && strcmp(p2.mqttNamespace, "ufpb/bloco_a") == 0);
+
+    const char* provReset = "{\"action\":\"reset_wifi\",\"device_name\":\"Lab 02\"}";
+    RemoteCommand p3 = parseRemoteCommand(provReset, strlen(provReset));
+    assert(p3.validJson == true);
+    assert(p3.hasAction && p3.action == CommandAction::RESET_WIFI);
+    assert(p3.hasDeviceName && strcmp(p3.deviceName, "Lab 02") == 0);
+
     // JSON malformado deve ser rejeitado com segurança
     const char* badInputs[] = {
         "",
@@ -272,6 +296,60 @@ static void testCommandParser() {
         assert(bad.validJson == false);
         assert(!bad.anyFieldSet());
     }
+}
+
+static void testProvisioningLogic() {
+    char buf[96];
+
+    // MAC suffix de 6 hex chars (bytes 3..5 de efuseMac: b3=A1, b4=B2, b5=C3)
+    formatMacSuffix6(0xC3B2A1112233ULL, buf, sizeof(buf));
+    assert(strcmp(buf, "A1B2C3") == 0);
+
+    // Namespace: sanitize & extract
+    extractNamespaceFromPrefix("/ufpb/embarcados/galao20l/", buf, sizeof(buf));
+    assert(strcmp(buf, "ufpb/embarcados") == 0);
+
+    sanitizeNamespace(" /empresa/+invalido ", buf, sizeof(buf));
+    assert(strcmp(buf, "ufpb/embarcados") == 0);
+
+    sanitizeNamespace("  /ufpb/copa/  ", buf, sizeof(buf));
+    assert(strcmp(buf, "ufpb/copa") == 0);
+
+    // Prefixo MAC + AP SSID
+    buildMacTopicPrefix("/ufpb/embarcados/", "A1B2C3", buf, sizeof(buf));
+    assert(strcmp(buf, "ufpb/embarcados/galao-A1B2C3") == 0);
+
+    buildApSsid("A1B2C3", buf, sizeof(buf));
+    assert(strcmp(buf, "Galao-A1B2C3") == 0);
+
+    // Placeholder Wi-Fi SSID
+    assert(isPlaceholderWifiSsid(nullptr) == true);
+    assert(isPlaceholderWifiSsid("") == true);
+    assert(isPlaceholderWifiSsid("   ") == true);
+    assert(isPlaceholderWifiSsid("SEU_WIFI_2.4GHZ") == true);
+    assert(isPlaceholderWifiSsid("MinhaRede24") == false);
+
+    // Device name (preserva UTF-8, remove controle, fallback MAC)
+    sanitizeDeviceName("  Galão Copa \n", "A1B2C3", buf, sizeof(buf));
+    assert(strcmp(buf, "Galão Copa") == 0);
+
+    sanitizeDeviceName("   ", "A1B2C3", buf, sizeof(buf));
+    assert(strcmp(buf, "Galao A1B2C3") == 0);
+
+    // HTML escape & overflow-safe
+    escapeHtml("<script>\"a&b'c</script>", buf, sizeof(buf));
+    assert(strcmp(buf, "&lt;script&gt;&quot;a&amp;b&#39;c&lt;/script&gt;") == 0);
+
+    char tiny[8];
+    escapeHtml("<<<", tiny, sizeof(tiny));
+    assert(strcmp(tiny, "&lt;") == 0);
+
+    // Identify LED blink window
+    assert(computeIdentifyLeds(0, 5000, 220) == true);
+    assert(computeIdentifyLeds(220, 5000, 220) == false);
+    assert(computeIdentifyLeds(440, 5000, 220) == true);
+    assert(computeIdentifyLeds(5000, 5000, 220) == false);
+    assert(computeIdentifyLeds(5100, 5000, 220) == false);
 }
 
 static void dumpParityJson() {
@@ -324,11 +402,12 @@ int main(int argc, char** argv) {
     testEccDisabledAndCounterDeduplication();
     testDebouncerAndLeds();
     testCommandParser();
+    testProvisioningLogic();
 
     if (argc > 1 && strcmp(argv[1], "--dump-table") == 0) {
         dumpParityJson();
     } else {
-        printf("PASS: Todos os testes C++ (ECC 80 estados, Debouncer, LEDs, Parser) passaram!\n");
+        printf("PASS: Todos os testes C++ (ECC 80 estados, Debouncer, LEDs, Parser, Provisioning) passaram!\n");
     }
     return 0;
 }

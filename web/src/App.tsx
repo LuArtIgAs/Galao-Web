@@ -22,8 +22,18 @@ export function App() {
     theme,
     setTheme,
     mqttState,
+    devices,
+    selectedDevice,
+    deviceStates,
+    discoveredDevices,
+    selectDevice,
+    addDevice,
+    removeDevice,
     espOnline,
     espIp,
+    espMac,
+    espWifiSsid,
+    espFw,
     telemetry,
     lastValidLiters,
     history,
@@ -35,6 +45,7 @@ export function App() {
     connectMqtt,
     disconnectMqtt,
     sendCommand,
+    identifyDevice,
     stagePaletteKey,
     waterPaused,
     setWaterPaused,
@@ -81,12 +92,23 @@ export function App() {
         stagePaletteKey={stagePaletteKey}
         theme={theme}
         paused={waterPaused}
+        rippleOnClick={settings.rippleOnClick}
+        rippleOnHover={settings.rippleOnHover}
       />
 
       <FloatingChrome
         mqttState={mqttState}
         espOnline={espOnline}
         espIp={espIp}
+        devices={devices}
+        selectedDevice={selectedDevice}
+        deviceStates={deviceStates}
+        discoveredDevices={discoveredDevices}
+        alertThreshold={settings.alertThreshold}
+        onSelectDevice={selectDevice}
+        onAddDevice={addDevice}
+        onRemoveDevice={removeDevice}
+        onIdentifyPrefix={identifyDevice}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
@@ -132,6 +154,11 @@ export function App() {
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
         settings={settings}
+        selectedDevice={selectedDevice}
+        espOnline={espOnline}
+        espMac={espMac}
+        espWifiSsid={espWifiSsid}
+        espFw={espFw}
         onSaveSettings={persistSettings}
         telemetry={telemetry}
         theme={theme}
@@ -139,6 +166,9 @@ export function App() {
         waterPaused={waterPaused}
         onToggleWaterPaused={() => setWaterPaused((p) => !p)}
         onSendCommand={sendCommand}
+        onIdentifyDevice={() =>
+          identifyDevice(selectedDevice.topicPrefix, selectedDevice.id)
+        }
         onReconnectMqtt={connectMqtt}
         onDisconnectMqtt={() => disconnectMqtt(false)}
       />

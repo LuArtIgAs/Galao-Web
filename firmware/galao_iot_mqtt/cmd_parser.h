@@ -18,7 +18,10 @@ enum class LedMode : uint8_t {
 enum class CommandAction : uint8_t {
     NONE = 0,
     REFRESH = 1,
-    RESET_COUNTERS = 2
+    RESET_COUNTERS = 2,
+    IDENTIFY = 3,
+    WIFI_PORTAL = 4,
+    RESET_WIFI = 5
 };
 
 struct RemoteCommand {
@@ -45,9 +48,23 @@ struct RemoteCommand {
     bool hasAction;
     CommandAction action;
 
+    bool hasDeviceName;
+    char deviceName[41];
+
+    bool hasWifiSsid;
+    char wifiSsid[33];
+
+    bool hasWifiPass;
+    char wifiPass[65];
+
+    bool hasMqttNamespace;
+    char mqttNamespace[65];
+
     bool anyFieldSet() const {
         return hasLedMode || hasRed || hasYellow || hasGreen ||
-               hasEccEnabled || hasPublishInterval || hasAction;
+               hasEccEnabled || hasPublishInterval || hasAction ||
+               hasDeviceName || hasWifiSsid || hasWifiPass ||
+               hasMqttNamespace;
     }
 };
 
@@ -488,7 +505,56 @@ inline RemoteCommand parseRemoteCommand(
                 } else if (strcmp(val, "reset_counters") == 0) {
                     cmd.hasAction = true;
                     cmd.action = CommandAction::RESET_COUNTERS;
+                } else if (strcmp(val, "identify") == 0) {
+                    cmd.hasAction = true;
+                    cmd.action = CommandAction::IDENTIFY;
+                } else if (strcmp(val, "wifi_portal") == 0) {
+                    cmd.hasAction = true;
+                    cmd.action = CommandAction::WIFI_PORTAL;
+                } else if (strcmp(val, "reset_wifi") == 0) {
+                    cmd.hasAction = true;
+                    cmd.action = CommandAction::RESET_WIFI;
                 }
+            } else if (!scanner.skipValue(1)) {
+                RemoteCommand empty;
+                memset(&empty, 0, sizeof(empty));
+                return empty;
+            }
+        } else if (strcmp(key, "device_name") == 0 || strcmp(key, "name") == 0) {
+            char val[41];
+            if (scanner.parseString(val, sizeof(val))) {
+                cmd.hasDeviceName = true;
+                memcpy(cmd.deviceName, val, sizeof(cmd.deviceName));
+            } else if (!scanner.skipValue(1)) {
+                RemoteCommand empty;
+                memset(&empty, 0, sizeof(empty));
+                return empty;
+            }
+        } else if (strcmp(key, "wifi_ssid") == 0) {
+            char val[33];
+            if (scanner.parseString(val, sizeof(val))) {
+                cmd.hasWifiSsid = true;
+                memcpy(cmd.wifiSsid, val, sizeof(cmd.wifiSsid));
+            } else if (!scanner.skipValue(1)) {
+                RemoteCommand empty;
+                memset(&empty, 0, sizeof(empty));
+                return empty;
+            }
+        } else if (strcmp(key, "wifi_pass") == 0) {
+            char val[65];
+            if (scanner.parseString(val, sizeof(val))) {
+                cmd.hasWifiPass = true;
+                memcpy(cmd.wifiPass, val, sizeof(cmd.wifiPass));
+            } else if (!scanner.skipValue(1)) {
+                RemoteCommand empty;
+                memset(&empty, 0, sizeof(empty));
+                return empty;
+            }
+        } else if (strcmp(key, "mqtt_namespace") == 0) {
+            char val[65];
+            if (scanner.parseString(val, sizeof(val))) {
+                cmd.hasMqttNamespace = true;
+                memcpy(cmd.mqttNamespace, val, sizeof(cmd.mqttNamespace));
             } else if (!scanner.skipValue(1)) {
                 RemoteCommand empty;
                 memset(&empty, 0, sizeof(empty));

@@ -1,16 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import mqtt, { type MqttClient } from "mqtt";
 import {
+  DEFAULT_DEVICE,
   DEFAULT_SETTINGS,
-  type EventLogEntry,
+  type DeviceRuntimeState,
+  type DiscoveredDevice,
   type FaultType,
+  type GalaoDevice,
   type GalaoSettings,
-  type HistorySample,
   type LogLevel,
   type MqttConnectionState,
   type NormalizedTelemetry,
   type StagePaletteKey,
   type ThemeMode,
+  createEmptyDeviceState,
+  getParentNamespace,
   getTopics,
   sanitizePrefix,
 } from "@/lib/mqttTypes";
@@ -173,24 +177,75 @@ function normalizeTelemetry(raw: unknown): NormalizedTelemetry | null {
   };
 }
 
+function normalizeDevicesList(
+  rawDevices: unknown,
+  fallbackPrefix: string
+): GalaoDevice[] {
+  const seenIds = new Set<string>();
+  const clean: GalaoDevice[] = [];
+  if (Array.isArray(rawDevices)) {
+    for (const item of rawDevices) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      const id =
+        typeof obj.id === "string" && obj.id.trim()
+          ? obj.id.trim()
+          : `galao-${clean.length + 1}`;
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+      const name =
+        typeof obj.name === "string" && obj.name.trim()
+          ? obj.name.trim()
+          : `Galão ${clean.length + 1}`;
+      const prefix = sanitizePrefix(
+        typeof obj.topicPrefix === "string" ? obj.topicPrefix : ""
+      );
+      clean.push({ id, name, topicPrefix: prefix });
+    }
+  }
+  if (clean.length === 0) {
+    clean.push({
+      id: DEFAULT_DEVICE.id,
+      name: DEFAULT_DEVICE.name,
+      topicPrefix: sanitizePrefix(fallbackPrefix),
+    });
+  }
+  return clean;
+}
+
 function loadSettings(): GalaoSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_SETTINGS };
+    if (!raw) return { ...DEFAULT_SETTINGS, devices: [{ ...DEFAULT_DEVICE }] };
     const parsed = JSON.parse(raw) as Partial<GalaoSettings>;
+    const legacyPrefix = sanitizePrefix(parsed.topicPrefix || "");
+    const devices = normalizeDevicesList(parsed.devices, legacyPrefix);
+    const selected =
+      devices.find((d) => d.id === parsed.selectedDeviceId) || devices[0];
+
     return {
       brokerUrl:
         typeof parsed.brokerUrl === "string" && parsed.brokerUrl.trim()
           ? parsed.brokerUrl.trim()
           : DEFAULT_SETTINGS.brokerUrl,
-      topicPrefix: sanitizePrefix(parsed.topicPrefix || ""),
+      topicPrefix: selected.topicPrefix,
       username: typeof parsed.username === "string" ? parsed.username : "",
       password: typeof parsed.password === "string" ? parsed.password : "",
       alertThreshold: parsed.alertThreshold === 0 ? 0 : 5,
       soundEnabled: Boolean(parsed.soundEnabled),
+      rippleOnClick:
+        typeof parsed.rippleOnClick === "boolean"
+          ? parsed.rippleOnClick
+          : DEFAULT_SETTINGS.rippleOnClick,
+      rippleOnHover:
+        typeof parsed.rippleOnHover === "boolean"
+          ? parsed.rippleOnHover
+          : DEFAULT_SETTINGS.rippleOnHover,
+      devices,
+      selectedDeviceId: selected.id,
     };
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    return { ...DEFAULT_SETTINGS, devices: [{ ...DEFAULT_DEVICE }] };
   }
 }
 
@@ -229,17 +284,43 @@ function playAlertTone(enabled: boolean) {
   }
 }
 
+function buildDesiredTopics(devices: readonly GalaoDevice[]): string[] {
+  const topics = new Set<string>();
+  const parents = new Set<string>();
+  for (const d of devices) {
+    const t = getTopics(d.topicPrefix);
+    topics.add(t.telemetry);
+    topics.add(t.status);
+    const parent = getParentNamespace(d.topicPrefix);
+    if (parent) parents.add(`${parent}/+/status`);
+  }
+  for (const p of parents) topics.add(p);
+  return Array.from(topics);
+}
+
+function formatNowTime(): string {
+  const now = new Date();
+  return [now.getHours(), now.getMinutes(), now.getSeconds()]
+    .map((n) => String(n).padStart(2, "0"))
+    .join(":");
+}
+
 export function useGalaoMqtt() {
   const [settings, setSettings] = useState<GalaoSettings>(loadSettings);
   const [theme, setTheme] = useState<ThemeMode>(loadTheme);
   const [mqttState, setMqttState] = useState<MqttConnectionState>("disconnected");
-  const [espOnline, setEspOnline] = useState<boolean | null>(null);
-  const [espIp, setEspIp] = useState("");
-  const [telemetry, setTelemetry] = useState<NormalizedTelemetry | null>(null);
-  const [lastValidLiters, setLastValidLiters] = useState<number | null>(null);
-  const [history, setHistory] = useState<HistorySample[]>([]);
-  const [eventLog, setEventLog] = useState<EventLogEntry[]>([]);
-  const [alertAckForLevel, setAlertAckForLevel] = useState<number | null>(null);
+  const [deviceStates, setDeviceStates] = useState<
+    Record<string, DeviceRuntimeState>
+  >(() => {
+    const initial: Record<string, DeviceRuntimeState> = {};
+    for (const d of settings.devices) {
+      initial[d.id] = createEmptyDeviceState();
+    }
+    return initial;
+  });
+  const [discoveredDevices, setDiscoveredDevices] = useState<
+    DiscoveredDevice[]
+  >([]);
   const [waterPaused, setWaterPaused] = useState<boolean>(() =>
     typeof window !== "undefined"
       ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -247,22 +328,40 @@ export function useGalaoMqtt() {
   );
 
   const clientRef = useRef<MqttClient | null>(null);
+  const subscribedTopicsRef = useRef<Set<string>>(new Set());
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
-  const alertAckRef = useRef(alertAckForLevel);
-  alertAckRef.current = alertAckForLevel;
-  const lastEpisodeKeyRef = useRef<string | null>(null);
-  const lastLogSigRef = useRef("");
   const logSeqRef = useRef(1);
 
-  const addLog = useCallback((text: string, level: LogLevel = "info") => {
-    const now = new Date();
-    const time = [now.getHours(), now.getMinutes(), now.getSeconds()]
-      .map((n) => String(n).padStart(2, "0"))
-      .join(":");
-    const id = logSeqRef.current++;
-    setEventLog((prev) => [{ id, time, level, text }, ...prev].slice(0, 80));
-  }, []);
+  const selectedDevice = useMemo(
+    () =>
+      settings.devices.find((d) => d.id === settings.selectedDeviceId) ||
+      settings.devices[0],
+    [settings.devices, settings.selectedDeviceId]
+  );
+
+  const activeState =
+    deviceStates[selectedDevice.id] || createEmptyDeviceState();
+
+  const addLogToDevices = useCallback(
+    (deviceIds: readonly string[], text: string, level: LogLevel = "info") => {
+      if (deviceIds.length === 0) return;
+      const time = formatNowTime();
+      setDeviceStates((prev) => {
+        const next = { ...prev };
+        for (const id of deviceIds) {
+          const cur = next[id] || createEmptyDeviceState();
+          const entry = { id: logSeqRef.current++, time, level, text };
+          next[id] = {
+            ...cur,
+            eventLog: [entry, ...cur.eventLog].slice(0, 80),
+          };
+        }
+        return next;
+      });
+    },
+    []
+  );
 
   useEffect(() => {
     const root = document.documentElement;
@@ -278,9 +377,38 @@ export function useGalaoMqtt() {
     }
   }, [theme]);
 
-  const persistSettings = useCallback((next: GalaoSettings) => {
+  const persistSettings = useCallback((nextInput: GalaoSettings) => {
+    const devices = normalizeDevicesList(
+      nextInput.devices,
+      nextInput.topicPrefix
+    );
+    const selected =
+      devices.find((d) => d.id === nextInput.selectedDeviceId) || devices[0];
+    const next: GalaoSettings = {
+      ...nextInput,
+      devices,
+      selectedDeviceId: selected.id,
+      topicPrefix: selected.topicPrefix,
+    };
+
     settingsRef.current = next;
     setSettings(next);
+
+    setDeviceStates((prev) => {
+      const updated: Record<string, DeviceRuntimeState> = {};
+      for (const d of next.devices) {
+        updated[d.id] = prev[d.id] || createEmptyDeviceState();
+      }
+      return updated;
+    });
+
+    const registeredPrefixes = new Set(
+      next.devices.map((d) => sanitizePrefix(d.topicPrefix))
+    );
+    setDiscoveredDevices((prev) =>
+      prev.filter((item) => !registeredPrefixes.has(item.topicPrefix))
+    );
+
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     } catch {
@@ -288,21 +416,120 @@ export function useGalaoMqtt() {
     }
   }, []);
 
-  const sendCommand = useCallback(
-    (cmdObj: Record<string, unknown>, silentLog = false) => {
+  const syncSubscriptions = useCallback(
+    (devices: readonly GalaoDevice[]) => {
       const client = clientRef.current;
-      if (!client || !client.connected) {
-        addLog("Não foi possível enviar comando: MQTT desconectado.", "warn");
-        return;
+      if (!client || !client.connected) return;
+
+      const desired = new Set(buildDesiredTopics(devices));
+      const toRemove: string[] = [];
+      const toAdd: string[] = [];
+
+      for (const topic of subscribedTopicsRef.current) {
+        if (!desired.has(topic)) toRemove.push(topic);
       }
-      const topics = getTopics(settingsRef.current.topicPrefix);
+      for (const topic of desired) {
+        if (!subscribedTopicsRef.current.has(topic)) toAdd.push(topic);
+      }
+
+      if (toRemove.length > 0) {
+        client.unsubscribe(toRemove);
+        for (const t of toRemove) subscribedTopicsRef.current.delete(t);
+      }
+
+      if (toAdd.length > 0) {
+        client.subscribe(toAdd, { qos: 0 }, (err) => {
+          if (err) {
+            addLogToDevices(
+              [settingsRef.current.selectedDeviceId],
+              `Erro ao assinar tópicos: ${err.message}`,
+              "err"
+            );
+            return;
+          }
+          for (const t of toAdd) subscribedTopicsRef.current.add(t);
+
+          // Solicita estado atual aos dispositivos recem-assinados
+          const addedPrefixes = new Set<string>();
+          for (const t of toAdd) {
+            if (t.endsWith("/telemetry") && !t.includes("+")) {
+              addedPrefixes.add(t.slice(0, -"/telemetry".length));
+            }
+          }
+          for (const prefix of addedPrefixes) {
+            client.publish(
+              `${prefix}/cmd`,
+              JSON.stringify({ action: "refresh" }),
+              { qos: 1, retain: false }
+            );
+          }
+        });
+      }
+    },
+    [addLogToDevices]
+  );
+
+  useEffect(() => {
+    syncSubscriptions(settings.devices);
+  }, [settings.devices, syncSubscriptions]);
+
+  const sendCommandToPrefix = useCallback(
+    (
+      topicPrefix: string,
+      cmdObj: Record<string, unknown>,
+      logDeviceId?: string,
+      silentLog = false
+    ) => {
+      const client = clientRef.current;
+      const targetLogId = logDeviceId || settingsRef.current.selectedDeviceId;
+      if (!client || !client.connected) {
+        addLogToDevices(
+          [targetLogId],
+          "Não foi possível enviar comando: MQTT desconectado.",
+          "warn"
+        );
+        return false;
+      }
+      const topics = getTopics(topicPrefix);
       const json = JSON.stringify(cmdObj);
       client.publish(topics.cmd, json, { qos: 1, retain: false });
       if (!silentLog) {
-        addLog("Comando enviado para /cmd: " + json, "info");
+        addLogToDevices([targetLogId], `Comando enviado para /cmd: ${json}`, "info");
+      }
+      return true;
+    },
+    [addLogToDevices]
+  );
+
+  const sendCommand = useCallback(
+    (cmdObj: Record<string, unknown>, silentLog = false) => {
+      const activeId = settingsRef.current.selectedDeviceId;
+      const activeDev =
+        settingsRef.current.devices.find((d) => d.id === activeId) ||
+        settingsRef.current.devices[0];
+      sendCommandToPrefix(activeDev.topicPrefix, cmdObj, activeDev.id, silentLog);
+    },
+    [sendCommandToPrefix]
+  );
+
+  const identifyDevice = useCallback(
+    (topicPrefix: string, deviceId?: string) => {
+      const targetLogId = deviceId || settingsRef.current.selectedDeviceId;
+      const sent = sendCommandToPrefix(
+        topicPrefix,
+        { action: "identify" },
+        targetLogId,
+        true
+      );
+      if (sent) {
+        addLogToDevices(
+          [targetLogId],
+          `Comando piscar LEDs (5 s) enviado para ${sanitizePrefix(topicPrefix)}.`,
+          "info"
+        );
       }
     },
-    [addLog]
+    [addLogToDevices, sendCommandToPrefix]
   );
 
   const disconnectMqtt = useCallback(
@@ -315,14 +542,24 @@ export function useGalaoMqtt() {
         }
         clientRef.current = null;
       }
+      subscribedTopicsRef.current.clear();
       setMqttState("disconnected");
-      setEspOnline(null);
-      setEspIp("");
+      setDeviceStates((prev) => {
+        const next: Record<string, DeviceRuntimeState> = {};
+        for (const id of Object.keys(prev)) {
+          next[id] = { ...prev[id], espOnline: null, espIp: "" };
+        }
+        return next;
+      });
       if (!quiet) {
-        addLog("Conexão MQTT encerrada.", "info");
+        addLogToDevices(
+          [settingsRef.current.selectedDeviceId],
+          "Conexão MQTT encerrada.",
+          "info"
+        );
       }
     },
-    [addLog]
+    [addLogToDevices]
   );
 
   const connectMqtt = useCallback(
@@ -330,12 +567,9 @@ export function useGalaoMqtt() {
       const activeSettings = overrideSettings ?? settingsRef.current;
       disconnectMqtt(true);
       setMqttState("connecting");
-      setEspOnline(null);
-      setEspIp("");
+      setDiscoveredDevices([]);
 
-      const topics = getTopics(activeSettings.topicPrefix);
       const clientId = "web-galao-" + Math.random().toString(16).slice(2, 10);
-
       const opts: Record<string, unknown> = {
         clientId,
         clean: true,
@@ -348,7 +582,11 @@ export function useGalaoMqtt() {
         opts.password = activeSettings.password || "";
       }
 
-      addLog(`Conectando a ${activeSettings.brokerUrl}…`, "info");
+      addLogToDevices(
+        activeSettings.devices.map((d) => d.id),
+        `Conectando a ${activeSettings.brokerUrl}…`,
+        "info"
+      );
 
       try {
         const client = mqtt.connect(activeSettings.brokerUrl, opts);
@@ -356,22 +594,10 @@ export function useGalaoMqtt() {
 
         client.on("connect", () => {
           setMqttState("connected");
-          addLog("Conectado ao broker MQTT.", "ok");
-          client.subscribe(
-            [topics.telemetry, topics.status],
-            { qos: 0 },
-            (err) => {
-              if (err) {
-                addLog(`Erro ao assinar tópicos: ${err.message}`, "err");
-              } else {
-                addLog(
-                  `Inscrito em ${topics.telemetry} e /status.`,
-                  "info"
-                );
-                sendCommand({ action: "refresh" }, true);
-              }
-            }
-          );
+          subscribedTopicsRef.current.clear();
+          const allIds = settingsRef.current.devices.map((d) => d.id);
+          addLogToDevices(allIds, "Conectado ao broker MQTT.", "ok");
+          syncSubscriptions(settingsRef.current.devices);
         });
 
         client.on("reconnect", () => {
@@ -384,8 +610,10 @@ export function useGalaoMqtt() {
 
         client.on("error", (err) => {
           setMqttState("error");
-          addLog(
-            `Erro MQTT: ${err && err.message ? err.message : "falha na conexão"}`,
+          const msg = err && err.message ? err.message : "falha na conexão";
+          addLogToDevices(
+            [settingsRef.current.selectedDeviceId],
+            `Erro MQTT: ${msg}`,
             "err"
           );
         });
@@ -396,60 +624,111 @@ export function useGalaoMqtt() {
           try {
             parsed = JSON.parse(text);
           } catch {
-            addLog(`Payload JSON inválido recebido em ${topic}`, "warn");
-            return;
-          }
-
-          if (topic === topics.status) {
-            const st = (parsed ?? {}) as { online?: unknown; ip?: unknown };
-            const isOnline = Boolean(st.online);
-            const ipStr = typeof st.ip === "string" ? st.ip : "";
-            setEspOnline(isOnline);
-            setEspIp(ipStr);
-            addLog(
-              isOnline
-                ? `ESP32 conectada (${ipStr || "IP desconhecido"}).`
-                : "ESP32 ficou offline (LWT).",
-              isOnline ? "ok" : "err"
+            addLogToDevices(
+              [settingsRef.current.selectedDeviceId],
+              `Payload JSON inválido recebido em ${topic}`,
+              "warn"
             );
             return;
           }
 
-          if (topic === topics.telemetry) {
+          if (topic.endsWith("/status")) {
+            const cleanPrefix = sanitizePrefix(
+              topic.slice(0, -"/status".length)
+            );
+            const st = (parsed ?? {}) as {
+              online?: unknown;
+              ip?: unknown;
+              name?: unknown;
+              device_name?: unknown;
+              mac?: unknown;
+              wifi_ssid?: unknown;
+              fw?: unknown;
+            };
+            const isOnline = Boolean(st.online);
+            const ipStr = typeof st.ip === "string" ? st.ip : "";
+            const nameStr =
+              typeof st.name === "string" && st.name.trim()
+                ? st.name.trim()
+                : typeof st.device_name === "string" && st.device_name.trim()
+                  ? st.device_name.trim()
+                  : "";
+            const macStr = typeof st.mac === "string" ? st.mac.trim() : "";
+            const wifiSsidStr =
+              typeof st.wifi_ssid === "string" ? st.wifi_ssid.trim() : "";
+            const fwStr = typeof st.fw === "string" ? st.fw.trim() : "";
+
+            const matched = settingsRef.current.devices.filter(
+              (d) => sanitizePrefix(d.topicPrefix) === cleanPrefix
+            );
+
+            if (matched.length === 0) {
+              setDiscoveredDevices((prev) => {
+                const exists = prev.find((x) => x.topicPrefix === cleanPrefix);
+                if (!isOnline && !exists) return prev;
+                const entry: DiscoveredDevice = {
+                  topicPrefix: cleanPrefix,
+                  online: isOnline,
+                  ip: ipStr,
+                  name: nameStr || exists?.name || "",
+                  mac: macStr || exists?.mac || "",
+                  wifiSsid: wifiSsidStr || exists?.wifiSsid || "",
+                  fw: fwStr || exists?.fw || "",
+                };
+                if (!exists) return [...prev, entry];
+                return prev.map((x) =>
+                  x.topicPrefix === cleanPrefix ? entry : x
+                );
+              });
+              return;
+            }
+
+            const time = formatNowTime();
+            const logText = isOnline
+              ? `ESP32 conectada (${ipStr || "IP desconhecido"}).`
+              : "ESP32 ficou offline (LWT).";
+            const level: LogLevel = isOnline ? "ok" : "err";
+
+            setDeviceStates((prev) => {
+              const next = { ...prev };
+              for (const dev of matched) {
+                const cur = next[dev.id] || createEmptyDeviceState();
+                const entry = {
+                  id: logSeqRef.current++,
+                  time,
+                  level,
+                  text: logText,
+                };
+                next[dev.id] = {
+                  ...cur,
+                  espOnline: isOnline,
+                  espIp: ipStr || (isOnline ? cur.espIp : ""),
+                  espName: nameStr || cur.espName,
+                  espMac: macStr || cur.espMac,
+                  espWifiSsid: wifiSsidStr || cur.espWifiSsid,
+                  espFw: fwStr || cur.espFw,
+                  eventLog: [entry, ...cur.eventLog].slice(0, 80),
+                };
+              }
+              return next;
+            });
+            return;
+          }
+
+          if (topic.endsWith("/telemetry")) {
+            const cleanPrefix = sanitizePrefix(
+              topic.slice(0, -"/telemetry".length)
+            );
+            const matched = settingsRef.current.devices.filter(
+              (d) => sanitizePrefix(d.topicPrefix) === cleanPrefix
+            );
+            if (matched.length === 0) return;
+
             const t = normalizeTelemetry(parsed);
             if (!t) return;
 
-            setTelemetry(t);
-            if (t.ecc.sequence_valid) {
-              setLastValidLiters(t.volume_liters);
-            }
-
-            setHistory((prev) =>
-              [
-                ...prev,
-                {
-                  ts: Date.now(),
-                  volumeLiters: t.volume_liters,
-                  wasCorrected: t.ecc.was_corrected,
-                  severity: t.ecc.severity,
-                },
-              ].slice(-60)
-            );
-
-            const isLow = t.volume_liters <= settingsRef.current.alertThreshold;
-            if (!isLow) {
-              setAlertAckForLevel(null);
-              lastEpisodeKeyRef.current = null;
-            } else {
-              const epKey = String(t.volume_liters);
-              if (lastEpisodeKeyRef.current !== epKey) {
-                lastEpisodeKeyRef.current = epKey;
-                if (alertAckRef.current !== t.volume_liters) {
-                  playAlertTone(settingsRef.current.soundEnabled);
-                }
-              }
-            }
-
+            const threshold = settingsRef.current.alertThreshold;
+            const isLow = t.volume_liters <= threshold;
             const sig = [
               t.raw_mask,
               t.corrected_mask,
@@ -457,38 +736,103 @@ export function useGalaoMqtt() {
               t.ecc.enabled ? 1 : 0,
               t.led_mode,
             ].join("|");
+            const time = formatNowTime();
 
-            if (sig !== lastLogSigRef.current) {
-              lastLogSigRef.current = sig;
-              if (t.ecc.severity === "critical") {
-                addLog(t.ecc.message, "err");
-              } else if (t.ecc.was_corrected || !t.ecc.sequence_valid) {
-                addLog(t.ecc.message, "warn");
-              } else if (isLow) {
-                addLog(
-                  `Nível crítico: ${t.volume_liters} L (${t.level_label})`,
-                  "warn"
-                );
-              } else {
-                addLog(
-                  `Nível atualizado: ${t.volume_liters} L (${t.level_label})`,
-                  "ok"
-                );
+            let shouldBeep = false;
+
+            setDeviceStates((prev) => {
+              const next = { ...prev };
+              for (const dev of matched) {
+                const cur = next[dev.id] || createEmptyDeviceState();
+                let nextAck = cur.alertAckForLevel;
+                let nextEpKey = cur.lastAlertEpisodeKey;
+
+                if (!isLow) {
+                  nextAck = null;
+                  nextEpKey = null;
+                } else {
+                  const epKey = String(t.volume_liters);
+                  if (cur.lastAlertEpisodeKey !== epKey) {
+                    nextEpKey = epKey;
+                    if (
+                      cur.alertAckForLevel !== t.volume_liters &&
+                      dev.id === settingsRef.current.selectedDeviceId
+                    ) {
+                      shouldBeep = true;
+                    }
+                  }
+                }
+
+                let nextLog = cur.eventLog;
+                let nextSig = cur.lastLoggedSignature;
+                if (sig !== cur.lastLoggedSignature) {
+                  nextSig = sig;
+                  let msg = `Nível atualizado: ${t.volume_liters} L (${t.level_label})`;
+                  let lvl: LogLevel = "ok";
+                  if (t.ecc.severity === "critical") {
+                    msg = t.ecc.message;
+                    lvl = "err";
+                  } else if (t.ecc.was_corrected || !t.ecc.sequence_valid) {
+                    msg = t.ecc.message;
+                    lvl = "warn";
+                  } else if (isLow) {
+                    msg = `Nível crítico: ${t.volume_liters} L (${t.level_label})`;
+                    lvl = "warn";
+                  }
+                  nextLog = [
+                    { id: logSeqRef.current++, time, level: lvl, text: msg },
+                    ...cur.eventLog,
+                  ].slice(0, 80);
+                }
+
+                next[dev.id] = {
+                  ...cur,
+                  telemetry: t,
+                  lastValidLiters: t.ecc.sequence_valid
+                    ? t.volume_liters
+                    : cur.lastValidLiters,
+                  history: [
+                    ...cur.history,
+                    {
+                      ts: Date.now(),
+                      volumeLiters: t.volume_liters,
+                      wasCorrected: t.ecc.was_corrected,
+                      severity: t.ecc.severity,
+                    },
+                  ].slice(-60),
+                  alertAckForLevel: nextAck,
+                  lastAlertEpisodeKey: nextEpKey,
+                  lastLoggedSignature: nextSig,
+                  eventLog: nextLog,
+                };
               }
+              return next;
+            });
+
+            if (shouldBeep) {
+              playAlertTone(settingsRef.current.soundEnabled);
             }
           }
         });
       } catch (err) {
         setMqttState("error");
         const msg = err instanceof Error ? err.message : String(err);
-        addLog(`Falha ao inicializar cliente MQTT: ${msg}`, "err");
+        addLogToDevices(
+          [settingsRef.current.selectedDeviceId],
+          `Falha ao inicializar cliente MQTT: ${msg}`,
+          "err"
+        );
       }
     },
-    [addLog, disconnectMqtt, sendCommand]
+    [addLogToDevices, disconnectMqtt, syncSubscriptions]
   );
 
   useEffect(() => {
-    addLog("Painel iniciado. Conectando ao broker MQTT…", "info");
+    addLogToDevices(
+      [settingsRef.current.selectedDeviceId],
+      "Painel iniciado. Conectando ao broker MQTT…",
+      "info"
+    );
     connectMqtt();
     return () => {
       disconnectMqtt(true);
@@ -496,21 +840,147 @@ export function useGalaoMqtt() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const selectDevice = useCallback(
+    (id: string) => {
+      const target = settingsRef.current.devices.find((d) => d.id === id);
+      if (!target) return;
+      persistSettings({
+        ...settingsRef.current,
+        selectedDeviceId: target.id,
+        topicPrefix: target.topicPrefix,
+      });
+    },
+    [persistSettings]
+  );
+
+  const addDevice = useCallback(
+    (nameInput: string, prefixInput: string): { ok: boolean; error?: string } => {
+      const cleanName = nameInput.trim();
+      const rawPrefix = prefixInput.trim().replace(/^\/+|\/+$/g, "");
+      if (!cleanName) {
+        return { ok: false, error: "Informe um nome para o galão." };
+      }
+      if (!rawPrefix || rawPrefix.includes("+") || rawPrefix.includes("#")) {
+        return {
+          ok: false,
+          error: "Prefixo MQTT inválido (sem wildcards + ou #).",
+        };
+      }
+      const duplicate = settingsRef.current.devices.some(
+        (d) => sanitizePrefix(d.topicPrefix) === rawPrefix
+      );
+      if (duplicate) {
+        return {
+          ok: false,
+          error: "Já existe um galão cadastrado com esse prefixo.",
+        };
+      }
+      const newDev: GalaoDevice = {
+        id: `galao-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        name: cleanName,
+        topicPrefix: rawPrefix,
+      };
+      persistSettings({
+        ...settingsRef.current,
+        devices: [...settingsRef.current.devices, newDev],
+        selectedDeviceId: newDev.id,
+        topicPrefix: newDev.topicPrefix,
+      });
+      return { ok: true };
+    },
+    [persistSettings]
+  );
+
+  const updateDevice = useCallback(
+    (id: string, patch: { name?: string; topicPrefix?: string }) => {
+      const nextDevices = settingsRef.current.devices.map((d) => {
+        if (d.id !== id) return d;
+        return {
+          ...d,
+          name:
+            typeof patch.name === "string" && patch.name.trim()
+              ? patch.name.trim()
+              : d.name,
+          topicPrefix:
+            typeof patch.topicPrefix === "string" && patch.topicPrefix.trim()
+              ? sanitizePrefix(patch.topicPrefix)
+              : d.topicPrefix,
+        };
+      });
+      const sel =
+        nextDevices.find(
+          (d) => d.id === settingsRef.current.selectedDeviceId
+        ) || nextDevices[0];
+      persistSettings({
+        ...settingsRef.current,
+        devices: nextDevices,
+        selectedDeviceId: sel.id,
+        topicPrefix: sel.topicPrefix,
+      });
+    },
+    [persistSettings]
+  );
+
+  const removeDevice = useCallback(
+    (id: string) => {
+      if (settingsRef.current.devices.length <= 1) return;
+      const filtered = settingsRef.current.devices.filter((d) => d.id !== id);
+      const nextSelected =
+        settingsRef.current.selectedDeviceId === id
+          ? filtered[0]
+          : filtered.find(
+              (d) => d.id === settingsRef.current.selectedDeviceId
+            ) || filtered[0];
+      persistSettings({
+        ...settingsRef.current,
+        devices: filtered,
+        selectedDeviceId: nextSelected.id,
+        topicPrefix: nextSelected.topicPrefix,
+      });
+    },
+    [persistSettings]
+  );
+
   const acknowledgeLowAlert = useCallback(() => {
-    if (!telemetry) return;
-    setAlertAckForLevel(telemetry.volume_liters);
-    addLog(
-      `Alerta de nível baixo silenciado para ${telemetry.volume_liters} L.`,
+    const devId = settingsRef.current.selectedDeviceId;
+    const t = deviceStates[devId]?.telemetry;
+    if (!t) return;
+    setDeviceStates((prev) => {
+      const cur = prev[devId] || createEmptyDeviceState();
+      return {
+        ...prev,
+        [devId]: {
+          ...cur,
+          alertAckForLevel: t.volume_liters,
+        },
+      };
+    });
+    addLogToDevices(
+      [devId],
+      `Alerta de nível baixo silenciado para ${t.volume_liters} L.`,
       "info"
     );
-  }, [addLog, telemetry]);
+  }, [addLogToDevices, deviceStates]);
 
-  const clearHistory = useCallback(() => setHistory([]), []);
-  const clearEventLog = useCallback(() => setEventLog([]), []);
+  const clearHistory = useCallback(() => {
+    const devId = settingsRef.current.selectedDeviceId;
+    setDeviceStates((prev) => {
+      const cur = prev[devId] || createEmptyDeviceState();
+      return { ...prev, [devId]: { ...cur, history: [] } };
+    });
+  }, []);
+
+  const clearEventLog = useCallback(() => {
+    const devId = settingsRef.current.selectedDeviceId;
+    setDeviceStates((prev) => {
+      const cur = prev[devId] || createEmptyDeviceState();
+      return { ...prev, [devId]: { ...cur, eventLog: [] } };
+    });
+  }, []);
 
   const stagePaletteKey: StagePaletteKey = resolveStageLedKey(
-    telemetry?.leds,
-    telemetry?.led_mode ?? "auto"
+    activeState.telemetry?.leds,
+    activeState.telemetry?.led_mode ?? "auto"
   );
 
   return {
@@ -519,19 +989,33 @@ export function useGalaoMqtt() {
     theme,
     setTheme,
     mqttState,
-    espOnline,
-    espIp,
-    telemetry,
-    lastValidLiters,
-    history,
-    eventLog,
-    alertAckForLevel,
+    devices: settings.devices,
+    selectedDevice,
+    selectedDeviceId: selectedDevice.id,
+    deviceStates,
+    discoveredDevices,
+    selectDevice,
+    addDevice,
+    updateDevice,
+    removeDevice,
+    espOnline: activeState.espOnline,
+    espIp: activeState.espIp,
+    espName: activeState.espName,
+    espMac: activeState.espMac,
+    espWifiSsid: activeState.espWifiSsid,
+    espFw: activeState.espFw,
+    telemetry: activeState.telemetry,
+    lastValidLiters: activeState.lastValidLiters,
+    history: activeState.history,
+    eventLog: activeState.eventLog,
+    alertAckForLevel: activeState.alertAckForLevel,
     acknowledgeLowAlert,
     clearHistory,
     clearEventLog,
     connectMqtt,
     disconnectMqtt,
     sendCommand,
+    identifyDevice,
     stagePaletteKey,
     waterPaused,
     setWaterPaused,

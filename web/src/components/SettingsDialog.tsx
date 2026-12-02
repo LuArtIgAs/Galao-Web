@@ -22,6 +22,7 @@ import { ItemActions, ItemContent, ItemTitle } from "@/components/ui/item";
 import { SelectItem, SelectValue } from "@/components/ui/select";
 import {
   DEFAULT_SETTINGS,
+  type GalaoDevice,
   type GalaoSettings,
   type NormalizedTelemetry,
   type ThemeMode,
@@ -34,6 +35,11 @@ interface SettingsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   settings: GalaoSettings;
+  selectedDevice: GalaoDevice;
+  espOnline: boolean | null;
+  espMac: string;
+  espWifiSsid: string;
+  espFw: string;
   onSaveSettings: (next: GalaoSettings) => void;
   telemetry: NormalizedTelemetry | null;
   theme: ThemeMode;
@@ -41,6 +47,7 @@ interface SettingsDialogProps {
   waterPaused: boolean;
   onToggleWaterPaused: () => void;
   onSendCommand: (cmd: Record<string, unknown>) => void;
+  onIdentifyDevice: () => void;
   onReconnectMqtt: (overrideSettings?: GalaoSettings) => void;
   onDisconnectMqtt: () => void;
 }
@@ -63,6 +70,11 @@ export function SettingsDialog({
   open,
   onOpenChange,
   settings,
+  selectedDevice,
+  espOnline,
+  espMac,
+  espWifiSsid,
+  espFw,
   onSaveSettings,
   telemetry,
   theme,
@@ -70,23 +82,32 @@ export function SettingsDialog({
   waterPaused,
   onToggleWaterPaused,
   onSendCommand,
+  onIdentifyDevice,
   onReconnectMqtt,
   onDisconnectMqtt,
 }: SettingsDialogProps) {
   const [brokerUrl, setBrokerUrl] = useState(settings.brokerUrl);
-  const [topicPrefix, setTopicPrefix] = useState(settings.topicPrefix);
+  const [deviceName, setDeviceName] = useState(selectedDevice.name);
+  const [topicPrefix, setTopicPrefix] = useState(selectedDevice.topicPrefix);
   const [username, setUsername] = useState(settings.username);
   const [password, setPassword] = useState(settings.password);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [wifiSsidInput, setWifiSsidInput] = useState(espWifiSsid);
+  const [wifiPassInput, setWifiPassInput] = useState("");
+  const [wifiFeedback, setWifiFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
       setBrokerUrl(settings.brokerUrl);
-      setTopicPrefix(settings.topicPrefix);
+      setDeviceName(selectedDevice.name);
+      setTopicPrefix(selectedDevice.topicPrefix);
       setUsername(settings.username);
       setPassword(settings.password);
+      setWifiSsidInput(espWifiSsid);
+      setWifiPassInput("");
+      setWifiFeedback(null);
     }
-  }, [open, settings]);
+  }, [open, settings, selectedDevice, espWifiSsid]);
 
   const previewTopics = getTopics(topicPrefix);
   const ledsOn = telemetry ? telemetry.led_mode !== "off" : true;
@@ -114,16 +135,36 @@ export function SettingsDialog({
 
   function handleSubmit(ev: FormEvent) {
     ev.preventDefault();
+    const cleanPrefix = sanitizePrefix(topicPrefix);
+    const cleanName = deviceName.trim() || selectedDevice.name;
+    const nextDevices = settings.devices.map((d) =>
+      d.id === selectedDevice.id
+        ? { ...d, name: cleanName, topicPrefix: cleanPrefix }
+        : d
+    );
     const next: GalaoSettings = {
       ...settings,
       brokerUrl: brokerUrl.trim() || DEFAULT_SETTINGS.brokerUrl,
-      topicPrefix: sanitizePrefix(topicPrefix),
+      topicPrefix: cleanPrefix,
+      devices: nextDevices,
       username: username.trim(),
       password,
     };
     onSaveSettings(next);
+    if (cleanName !== selectedDevice.name && espOnline === true) {
+      onSendCommand({ device_name: cleanName });
+    }
     onOpenChange(false);
     onReconnectMqtt(next);
+  }
+
+  function handleEspWifiSubmit(ev: FormEvent) {
+    ev.preventDefault();
+    const cleanSsid = wifiSsidInput.trim();
+    if (!cleanSsid) return;
+    onSendCommand({ wifi_ssid: cleanSsid, wifi_pass: wifiPassInput });
+    setWifiPassInput("");
+    setWifiFeedback(`Wi-Fi "${cleanSsid}" enviado; o ESP32 reiniciará em seguida.`);
   }
 
   return (
@@ -137,7 +178,7 @@ export function SettingsDialog({
             Configurações
           </DialogTitle>
           <DialogDescription className="text-[15px]">
-            Controles remotos da ESP32-S3, aparência e parâmetros do broker MQTT.
+            Controles remotos de {selectedDevice.name}, aparência e parâmetros do broker MQTT.
           </DialogDescription>
         </DialogHeader>
 
@@ -244,6 +285,54 @@ export function SettingsDialog({
               />
             </label>
 
+            {/* Chave Ripple ao clicar */}
+            <label
+              htmlFor="toggle-ripple-click"
+              className="flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-white/40 bg-white/45 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/5"
+            >
+              <span className="flex flex-col">
+                <strong className="text-sm font-medium">Ripple ao clicar</strong>
+                <small className="text-xs text-muted-foreground">
+                  Ondulação na água ao clicar na tela
+                </small>
+              </span>
+              <LiquidSwitch
+                id="toggle-ripple-click"
+                checked={settings.rippleOnClick}
+                onCheckedChange={(checked) =>
+                  onSaveSettings({
+                    ...settings,
+                    rippleOnClick: Boolean(checked),
+                  })
+                }
+              />
+            </label>
+
+            {/* Chave Ripple ao passar o mouse */}
+            <label
+              htmlFor="toggle-ripple-hover"
+              className="flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-white/40 bg-white/45 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/5"
+            >
+              <span className="flex flex-col">
+                <strong className="text-sm font-medium">
+                  Ripple ao passar o mouse
+                </strong>
+                <small className="text-xs text-muted-foreground">
+                  Rastro líquido contínuo ao mover o cursor
+                </small>
+              </span>
+              <LiquidSwitch
+                id="toggle-ripple-hover"
+                checked={settings.rippleOnHover}
+                onCheckedChange={(checked) =>
+                  onSaveSettings({
+                    ...settings,
+                    rippleOnHover: Boolean(checked),
+                  })
+                }
+              />
+            </label>
+
             {/* Seletores Intervalo e Limiar */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
@@ -304,6 +393,15 @@ export function SettingsDialog({
             {/* Acoes rapidas da placa */}
             <div className="flex flex-wrap gap-2 pt-1">
               <GlassButton
+                id="btn-cmd-identify"
+                type="button"
+                size="sm"
+                glassVariant="clear"
+                onClick={onIdentifyDevice}
+              >
+                Piscar LEDs
+              </GlassButton>
+              <GlassButton
                 id="btn-cmd-refresh"
                 type="button"
                 size="sm"
@@ -345,7 +443,117 @@ export function SettingsDialog({
 
         <GlassSeparator glassVariant="frosted" />
 
-        {/* Secao 2: Conexao MQTT */}
+        {/* Secao 2: Wi-Fi e Provisionamento (ESP32) */}
+        <section
+          aria-label="Wi-Fi e Provisionamento (ESP32)"
+          className="flex flex-col gap-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-display text-lg font-medium tracking-tight">
+              Wi-Fi e Provisionamento (ESP32)
+            </h3>
+            <GlassBadge
+              id="esp-prov-meta-pill"
+              glassVariant="subtle"
+              className="num px-3 py-1 text-[12px] font-medium"
+            >
+              Wi-Fi: {espWifiSsid || "--"} · MAC: {espMac || "--"}
+              {espFw ? ` · FW ${espFw}` : ""}
+            </GlassBadge>
+          </div>
+
+          <form
+            id="esp-wifi-form"
+            onSubmit={handleEspWifiSubmit}
+            className="flex flex-col gap-2.5"
+          >
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="input-esp-wifi-ssid"
+                  className="text-xs font-medium text-muted-foreground"
+                >
+                  Novo SSID Wi-Fi (2.4 GHz)
+                </label>
+                <GlassInput
+                  id="input-esp-wifi-ssid"
+                  glassVariant="clear"
+                  type="text"
+                  required
+                  value={wifiSsidInput}
+                  onChange={(e) => {
+                    setWifiSsidInput(e.target.value);
+                    if (wifiFeedback) setWifiFeedback(null);
+                  }}
+                  placeholder="Nome da rede Wi-Fi"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="input-esp-wifi-pass"
+                  className="text-xs font-medium text-muted-foreground"
+                >
+                  Senha do Wi-Fi
+                </label>
+                <GlassInput
+                  id="input-esp-wifi-pass"
+                  glassVariant="clear"
+                  type="password"
+                  autoComplete="off"
+                  value={wifiPassInput}
+                  onChange={(e) => {
+                    setWifiPassInput(e.target.value);
+                    if (wifiFeedback) setWifiFeedback(null);
+                  }}
+                  placeholder="Vazia se rede aberta"
+                />
+              </div>
+            </div>
+
+            {wifiFeedback && (
+              <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                {wifiFeedback}
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <GlassButton
+                id="btn-send-esp-wifi"
+                type="submit"
+                size="sm"
+                glassVariant="clear"
+              >
+                Trocar Wi-Fi do ESP32
+              </GlassButton>
+              <GlassButton
+                id="btn-open-esp-portal"
+                type="button"
+                size="sm"
+                glassVariant="clear"
+                onClick={() => {
+                  onSendCommand({ action: "wifi_portal" });
+                  setWifiFeedback(
+                    "Portal AP solicitado no ESP32 (rede Galao-<MAC> -> 192.168.4.1)."
+                  );
+                }}
+              >
+                Abrir portal AP
+              </GlassButton>
+            </div>
+          </form>
+
+          <p className="text-xs text-muted-foreground">
+            ESP novo ou sem Wi-Fi: conecte na rede{" "}
+            <code className="num">Galao-&lt;MAC&gt;</code> (ou segure{" "}
+            <code className="num">BOOT</code> 3 s) e acesse{" "}
+            <code className="num">192.168.4.1</code>.
+          </p>
+        </section>
+
+        <GlassSeparator glassVariant="frosted" />
+
+        {/* Secao 3: Conexao MQTT */}
         <section aria-label="Conexão MQTT" className="flex flex-col gap-3">
           <h3 className="font-display text-lg font-medium tracking-tight">Conexão MQTT</h3>
 
@@ -400,22 +608,42 @@ export function SettingsDialog({
               />
             </div>
 
-            <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="input-topic-prefix"
-                className="text-xs font-medium text-muted-foreground"
-              >
-                Prefixo dos tópicos
-              </label>
-              <GlassInput
-                id="input-topic-prefix"
-                glassVariant="clear"
-                type="text"
-                required
-                value={topicPrefix}
-                onChange={(e) => setTopicPrefix(e.target.value)}
-                placeholder="ufpb/embarcados/galao20l"
-              />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="input-device-name"
+                  className="text-xs font-medium text-muted-foreground"
+                >
+                  Nome do galão selecionado
+                </label>
+                <GlassInput
+                  id="input-device-name"
+                  glassVariant="clear"
+                  type="text"
+                  required
+                  value={deviceName}
+                  onChange={(e) => setDeviceName(e.target.value)}
+                  placeholder="Galão Principal"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="input-topic-prefix"
+                  className="text-xs font-medium text-muted-foreground"
+                >
+                  Prefixo dos tópicos
+                </label>
+                <GlassInput
+                  id="input-topic-prefix"
+                  glassVariant="clear"
+                  type="text"
+                  required
+                  value={topicPrefix}
+                  onChange={(e) => setTopicPrefix(e.target.value)}
+                  placeholder="ufpb/embarcados/galao20l"
+                />
+              </div>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

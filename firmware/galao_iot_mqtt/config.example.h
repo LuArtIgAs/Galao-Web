@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 // ============================================================================
-// Credenciais Wi-Fi (copie este arquivo para config.h e preencha sua rede 2.4 GHz)
+// Credenciais Wi-Fi opcionais (fallback inicial; em branco abre Captive Portal)
 // ============================================================================
 #define WIFI_SSID "SEU_WIFI_2.4GHZ"
 #define WIFI_PASSWORD "SUA_SENHA_WIFI"
@@ -18,7 +18,9 @@
 #define MQTT_PORT 1883
 #define MQTT_USER ""
 #define MQTT_PASS ""
+#define MQTT_TOPIC_NAMESPACE "ufpb/embarcados"
 #define MQTT_TOPIC_PREFIX "ufpb/embarcados/galao20l"
+#define USE_MAC_TOPIC 1
 
 // Tamanho do buffer PubSubClient (padrao e 256 B; payloads JSON excedem 256 B)
 #define MQTT_BUFFER_SIZE 1024
@@ -50,8 +52,11 @@ static const uint32_t MIN_PUBLISH_INTERVAL_MS = 250;      // Limite minimo remot
 static const uint32_t MAX_PUBLISH_INTERVAL_MS = 60000;    // Limite maximo remoto
 static const uint32_t MQTT_RECONNECT_INTERVAL_MS = 5000;  // Tentativa nao-bloqueante
 static const uint32_t WIFI_RETRY_INTERVAL_MS = 10000;     // Retry Wi-Fi nao-bloqueante
+static const int PORTAL_BUTTON_PIN = 0;                   // Botao BOOT (3s = portal)
+static const uint32_t WIFI_PORTAL_TIMEOUT_MS = 15000;     // Abre AP se Wi-Fi cair 15s
+static const uint32_t IDENTIFY_DURATION_MS = 5000;        // Piscar LEDs ao identificar
 
 // Versao do firmware reportada no topico /status
-#define FIRMWARE_VERSION "2.0.0"
+#define FIRMWARE_VERSION "2.1.0"
 
 #endif // CONFIG_H
