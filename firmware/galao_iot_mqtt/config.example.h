@@ -76,9 +76,9 @@ static const uint32_t MIN_PUBLISH_INTERVAL_MS = 250;      // Limite minimo remot
 static const uint32_t MAX_PUBLISH_INTERVAL_MS = 60000;    // Limite maximo remoto
 static const uint32_t MQTT_RECONNECT_INTERVAL_MS = 5000;  // Tentativa nao-bloqueante
 static const uint32_t WIFI_RETRY_INTERVAL_MS = 10000;     // Retry Wi-Fi nao-bloqueante
-static const int PORTAL_BUTTON_PIN = 0;                   // Botao BOOT (3s = portal)
-static const uint32_t WIFI_PORTAL_TIMEOUT_MS = 15000;     // Abre AP se Wi-Fi cair 15s
-static const uint32_t IDENTIFY_DURATION_MS = 5000;        // Piscar LEDs ao identificar
+#define PORTAL_BUTTON_PIN 0                               // Botao BOOT (3s = portal)
+#define WIFI_PORTAL_TIMEOUT_MS 15000                      // Abre AP se Wi-Fi cair 15s
+#define IDENTIFY_DURATION_MS 5000                         // Piscar LEDs ao identificar
 
 // Versao do firmware reportada no topico /status
 #define FIRMWARE_VERSION "2.2.0"

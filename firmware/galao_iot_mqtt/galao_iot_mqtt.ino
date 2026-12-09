@@ -55,15 +55,15 @@
 #endif
 
 #ifndef PORTAL_BUTTON_PIN
-static const int PORTAL_BUTTON_PIN = 0;
+#define PORTAL_BUTTON_PIN 0
 #endif
 
 #ifndef WIFI_PORTAL_TIMEOUT_MS
-static const uint32_t WIFI_PORTAL_TIMEOUT_MS = 15000;
+#define WIFI_PORTAL_TIMEOUT_MS 15000
 #endif
 
 #ifndef IDENTIFY_DURATION_MS
-static const uint32_t IDENTIFY_DURATION_MS = 5000;
+#define IDENTIFY_DURATION_MS 5000
 #endif
 
 using namespace galao;
