@@ -103,6 +103,16 @@ export interface DiscoveredDevice {
   fw: string;
 }
 
+export const LOCAL_AP_BROKER_URL = "ws://192.168.4.2:9001";
+
+export function getDefaultLocalBrokerUrl(): string {
+  if (typeof window !== "undefined" && window.location.hostname) {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    return `${proto}//${window.location.hostname}:9001`;
+  }
+  return LOCAL_AP_BROKER_URL;
+}
+
 export const DEFAULT_DEVICE: GalaoDevice = {
   id: "galao-1",
   name: "Galão Principal",
@@ -110,7 +120,7 @@ export const DEFAULT_DEVICE: GalaoDevice = {
 };
 
 export const DEFAULT_SETTINGS: GalaoSettings = {
-  brokerUrl: "wss://broker.emqx.io:8084/mqtt",
+  brokerUrl: getDefaultLocalBrokerUrl(),
   topicPrefix: DEFAULT_DEVICE.topicPrefix,
   username: "",
   password: "",

@@ -350,6 +350,31 @@ static void testProvisioningLogic() {
     assert(computeIdentifyLeds(440, 5000, 220) == true);
     assert(computeIdentifyLeds(5000, 5000, 220) == false);
     assert(computeIdentifyLeds(5100, 5000, 220) == false);
+
+    // Validacao de senha WPA2 do AP local (minimo 8 caracteres)
+    assert(isValidApPassword(nullptr) == false);
+    assert(isValidApPassword("") == false);
+    assert(isValidApPassword("1234567") == false);
+    assert(isValidApPassword("12345678") == true);
+    assert(isValidApPassword("galao1234") == true);
+
+    // Selecao de candidatos de broker local no modo AP (sem duplicar primaryHost)
+    selectApBrokerCandidate("192.168.4.2", 192, 168, 4, 2, 4, 0, buf, sizeof(buf));
+    assert(strcmp(buf, "192.168.4.2") == 0);
+    selectApBrokerCandidate("192.168.4.2", 192, 168, 4, 2, 4, 1, buf, sizeof(buf));
+    assert(strcmp(buf, "192.168.4.3") == 0);
+    selectApBrokerCandidate("192.168.4.2", 192, 168, 4, 2, 4, 2, buf, sizeof(buf));
+    assert(strcmp(buf, "192.168.4.4") == 0);
+    selectApBrokerCandidate("192.168.4.2", 192, 168, 4, 2, 4, 3, buf, sizeof(buf));
+    assert(strcmp(buf, "192.168.4.2") == 0);
+
+    // Primary fora da faixa entra primeiro e depois varre 2..3
+    selectApBrokerCandidate("192.168.4.10", 192, 168, 4, 2, 3, 0, buf, sizeof(buf));
+    assert(strcmp(buf, "192.168.4.10") == 0);
+    selectApBrokerCandidate("192.168.4.10", 192, 168, 4, 2, 3, 1, buf, sizeof(buf));
+    assert(strcmp(buf, "192.168.4.2") == 0);
+    selectApBrokerCandidate("192.168.4.10", 192, 168, 4, 2, 3, 2, buf, sizeof(buf));
+    assert(strcmp(buf, "192.168.4.3") == 0);
 }
 
 static void dumpParityJson() {

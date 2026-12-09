@@ -80,7 +80,9 @@ Embarcados/
 1. Instale o suporte à placa **ESP32** (Espressif Systems) no Gerenciador de Placas da Arduino IDE e selecione **ESP32S3 Dev Module** (com *USB CDC On Boot* habilitado se usar o USB nativo para o Monitor Serial a `115200` baud).
 2. Instale apenas a biblioteca **`PubSubClient`** (por Nick O'Leary) no Gerenciador de Bibliotecas.
    - *Observação*: o firmware já configura `mqttClient.setBufferSize(1024)` porque os payloads JSON de telemetria ultrapassam o limite padrão de 256 bytes do `PubSubClient`.
-3. Copie `firmware/galao_iot_mqtt/config.example.h` para `firmware/galao_iot_mqtt/config.h` e edite `WIFI_SSID` e `WIFI_PASSWORD` (rede 2,4 GHz). Opcionalmente ajuste `MQTT_HOST` e `MQTT_TOPIC_PREFIX`.
+3. Copie `firmware/galao_iot_mqtt/config.example.h` para `firmware/galao_iot_mqtt/config.h`.
+   - **Modo AP Local (padrão nesta branch, `NETWORK_MODE_AP 1`):** a ESP32 cria o próprio Wi-Fi **`Galao-20L`** (senha `galao1234`, IP `192.168.4.1`) sem precisar de internet, e conecta no broker MQTT rodando no notebook (`AP_MQTT_HOST` = `192.168.4.2:1883`, com *auto-scan* automático de `192.168.4.2` a `192.168.4.6` caso o notebook receba outro IP).
+   - **Modo STA tradicional (`NETWORK_MODE_AP 0`):** edite `WIFI_SSID`, `WIFI_PASSWORD`, `MQTT_HOST` e `MQTT_TOPIC_PREFIX` para usar um roteador/hotspot com internet.
 4. Compile e grave `firmware/galao_iot_mqtt/galao_iot_mqtt.ino` na ESP32-S3.
 
 ---
@@ -175,6 +177,30 @@ Prefixo padrão configurável: `ufpb/embarcados/galao20l`
 
 ---
 
+## Como Rodar em Modo AP Local (ESP32 como Roteador + Broker Local no Notebook)
+
+Neste modo, **não é necessária internet** nem hotspot de celular: a própria ESP32 cria a rede Wi-Fi e o notebook hospeda o painel web e o broker MQTT local (TCP `1883` + WebSocket `9001`).
+
+1. **Grave o firmware** com `NETWORK_MODE_AP 1` (padrão em `config.example.h`) na ESP32-S3. Ela criará a rede Wi-Fi **`Galao-20L`** (senha: `galao1234`, IP da ESP32: `192.168.4.1`).
+2. **Conecte o notebook primeiro** no Wi-Fi **`Galao-20L`** (assim ele normalmente recebe o IP `192.168.4.2`).
+3. **Libere as portas no Firewall do Windows** (execute uma única vez no PowerShell **como Administrador**):
+   ```powershell
+   New-NetFirewallRule -DisplayName "Galao IoT Local (Vite + MQTT)" -Direction Inbound -Protocol TCP -LocalPort 5173,1883,9001 -Action Allow
+   ```
+   *(Opcionalmente, defina o perfil da rede `Galao-20L` como **Privado** nas Configurações do Windows.)*
+4. **Instale as dependências e suba o Broker MQTT local + Vite** em um único comando:
+   ```powershell
+   cd web
+   npm install
+   npm run dev:local
+   ```
+   - O terminal exibirá o IP do notebook na rede da ESP32 (ex.: `192.168.4.2`) e o endereço pronto para abrir nos celulares (`http://192.168.4.2:5173/`).
+   - *Alternativa com Eclipse Mosquitto*: se preferir usar o Mosquitto instalado na máquina em vez do broker Node embutido, rode `mosquitto -c broker/mosquitto.conf -v` em um terminal e `npm run dev` em `web/` no outro.
+5. **Conecte os celulares** no Wi-Fi **`Galao-20L`** (senha `galao1234`). Se o celular avisar *"Sem conexão com a internet"*, toque em **"Manter conectado"**.
+6. **Acesse o painel** pelo navegador no notebook (`http://localhost:5173/`) ou nos celulares (`http://192.168.4.2:5173/` — ou o IP exibido no terminal). O painel detecta automaticamente o endereço WebSocket do broker (`ws://<host>:9001`).
+
+---
+
 ## Como Rodar e Fazer Build da Interface Web
 
 1. Entre na pasta `web/` e instale as dependências (apenas na primeira vez ou após alterações em pacotes):
@@ -182,19 +208,20 @@ Prefixo padrão configurável: `ufpb/embarcados/galao20l`
    cd web
    npm install
    ```
-2. **Modo desenvolvimento** (servidor Vite com recarregamento instantâneo na porta `5173`):
+2. **Modo local completo (Broker MQTT embutido + Vite)** — portas `1883` (TCP), `9001` (WS) e `5173` (Web):
    ```powershell
-   npm run dev
+   npm run dev:local
    ```
+   *(Ou separadamente: `npm run broker` em um terminal e `npm run dev` no outro.)*
 3. **Build de produção e visualização** (checagem TypeScript `tsc -b` + empacotamento `vite build` em `web/dist/`):
    ```powershell
    npm run build
    npm run preview
    ```
 4. **Uso do painel**:
-   - A tela inicial exibe o galão centralizado, marcadores externos e leitura em tempo real conectada automaticamente a `wss://broker.emqx.io:8084/mqtt` no prefixo `ufpb/embarcados/galao20l`.
+   - A tela inicial exibe o galão centralizado, marcadores externos e leitura em tempo real conectada automaticamente ao broker local (`ws://<host>:9001`). Caso use `USE_MAC_TOPIC 1`, o galão aparecerá automaticamente no seletor de dispositivos no canto superior esquerdo (ou ajuste o prefixo em **Configurações**).
    - Passe o cursor sobre a **bolinha de status no canto inferior direito** para ver o estado do MQTT e da ESP32 (`Online`/`Offline`/`IP`).
-   - Clique no ícone de **Configurações** (canto superior direito) para alternar LEDs da placa, ECC, taxa de telemetria, modo claro/escuro e parâmetros do broker.
+   - Clique no ícone de **Configurações** (canto superior direito) para alternar LEDs da placa, ECC, taxa de telemetria, modo claro/escuro e parâmetros do broker (incluindo atalhos para broker local e brokers públicos).
    - Role a página para baixo para deslizar os cards **Sensores e correção ECC** e **Histórico de volume** sobre o fundo suavemente borrado e interagir com o *parallax* 3D e o botão **Mostrar registro de eventos**.
 
 ---
