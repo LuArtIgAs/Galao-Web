@@ -14,7 +14,6 @@ import {
   type StagePaletteKey,
   type ThemeMode,
   createEmptyDeviceState,
-  getDefaultLocalBrokerUrl,
   getParentNamespace,
   getTopics,
   sanitizePrefix,
@@ -216,7 +215,7 @@ function normalizeDevicesList(
 }
 
 function loadSettings(): GalaoSettings {
-  const defaultBrokerUrl = getDefaultLocalBrokerUrl();
+  const defaultBrokerUrl = DEFAULT_SETTINGS.brokerUrl;
   try {
     const rawV2 = localStorage.getItem(STORAGE_KEY);
     const rawLegacy = rawV2 ? null : localStorage.getItem(LEGACY_STORAGE_KEY);

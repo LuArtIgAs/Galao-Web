@@ -22,6 +22,7 @@ import { ItemActions, ItemContent, ItemTitle } from "@/components/ui/item";
 import { SelectItem, SelectValue } from "@/components/ui/select";
 import {
   LOCAL_AP_BROKER_URL,
+  PUBLIC_EMQX_BROKER_URL,
   type GalaoDevice,
   type GalaoSettings,
   type NormalizedTelemetry,
@@ -145,7 +146,7 @@ export function SettingsDialog({
     );
     const next: GalaoSettings = {
       ...settings,
-      brokerUrl: brokerUrl.trim() || getDefaultLocalBrokerUrl(),
+      brokerUrl: brokerUrl.trim() || PUBLIC_EMQX_BROKER_URL,
       topicPrefix: cleanPrefix,
       devices: nextDevices,
       username: username.trim(),
@@ -567,6 +568,22 @@ export function SettingsDialog({
                 type="button"
                 size="sm"
                 glassVariant="clear"
+                onClick={() => setBrokerUrl(PUBLIC_EMQX_BROKER_URL)}
+              >
+                EMQX público (WSS)
+              </GlassButton>
+              <GlassButton
+                type="button"
+                size="sm"
+                glassVariant="clear"
+                onClick={() => setBrokerUrl("wss://broker.hivemq.com:8884/mqtt")}
+              >
+                HiveMQ público (WSS)
+              </GlassButton>
+              <GlassButton
+                type="button"
+                size="sm"
+                glassVariant="clear"
                 onClick={() => setBrokerUrl(getDefaultLocalBrokerUrl())}
               >
                 Broker local (auto)
@@ -578,22 +595,6 @@ export function SettingsDialog({
                 onClick={() => setBrokerUrl(LOCAL_AP_BROKER_URL)}
               >
                 AP ESP32 (192.168.4.2)
-              </GlassButton>
-              <GlassButton
-                type="button"
-                size="sm"
-                glassVariant="clear"
-                onClick={() => setBrokerUrl("wss://broker.emqx.io:8084/mqtt")}
-              >
-                EMQX público (WSS)
-              </GlassButton>
-              <GlassButton
-                type="button"
-                size="sm"
-                glassVariant="clear"
-                onClick={() => setBrokerUrl("wss://broker.hivemq.com:8884/mqtt")}
-              >
-                HiveMQ público (WSS)
               </GlassButton>
             </GlassButtonGroup>
           </div>
@@ -613,7 +614,7 @@ export function SettingsDialog({
                 required
                 value={brokerUrl}
                 onChange={(e) => setBrokerUrl(e.target.value)}
-                placeholder={LOCAL_AP_BROKER_URL}
+                placeholder={PUBLIC_EMQX_BROKER_URL}
               />
             </div>
 

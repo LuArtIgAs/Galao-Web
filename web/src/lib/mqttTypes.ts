@@ -106,35 +106,10 @@ export interface DiscoveredDevice {
 export const LOCAL_AP_BROKER_URL = "ws://192.168.4.2:9001";
 export const PUBLIC_EMQX_BROKER_URL = "wss://broker.emqx.io:8084/mqtt";
 
-function isPrivateNetworkHost(hostname: string): boolean {
-  const h = hostname.toLowerCase();
-  if (
-    h === "localhost" ||
-    h === "127.0.0.1" ||
-    h === "::1" ||
-    h === "[::1]" ||
-    h.endsWith(".local")
-  ) {
-    return true;
-  }
-  if (h.startsWith("192.168.") || h.startsWith("10.")) return true;
-  const m172 = h.match(/^172\.(\d+)\./);
-  if (m172) {
-    const second = Number(m172[1]);
-    return second >= 16 && second <= 31;
-  }
-  return false;
-}
-
 export function getDefaultLocalBrokerUrl(): string {
   if (typeof window !== "undefined" && window.location.hostname) {
-    if (
-      window.location.protocol === "http:" &&
-      isPrivateNetworkHost(window.location.hostname)
-    ) {
-      return `ws://${window.location.hostname}:9001`;
-    }
-    return PUBLIC_EMQX_BROKER_URL;
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    return `${proto}//${window.location.hostname}:9001`;
   }
   return LOCAL_AP_BROKER_URL;
 }
@@ -146,7 +121,7 @@ export const DEFAULT_DEVICE: GalaoDevice = {
 };
 
 export const DEFAULT_SETTINGS: GalaoSettings = {
-  brokerUrl: getDefaultLocalBrokerUrl(),
+  brokerUrl: PUBLIC_EMQX_BROKER_URL,
   topicPrefix: DEFAULT_DEVICE.topicPrefix,
   username: "",
   password: "",

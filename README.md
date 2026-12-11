@@ -177,6 +177,17 @@ Prefixo padrão configurável: `ufpb/embarcados/galao20l`
 
 ---
 
+## Publicação no GitHub Pages vs. Execução Local
+
+O painel web é publicado automaticamente via `.github/workflows/pages.yml` (`web/dist/`) com padrão **EMQX público (`wss://broker.emqx.io:8084/mqtt`)**:
+
+- **GitHub Pages (`https://...`):** exige broker com TLS (`wss://`), pois navegadores bloqueiam WebSocket sem criptografia (`ws://`, *mixed content*). Use com a ESP32 em modo STA (`NETWORK_MODE_AP 0`) conectada à internet.
+- **Modo AP Local / Broker local (`ws://`):** não funciona pelo GitHub Pages (sem internet e sem TLS). Para usar o broker local na porta `9001`, rode o painel localmente em **HTTP** seguindo o passo a passo abaixo.
+
+> Para ativar no GitHub: **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+
+---
+
 ## Como Rodar em Modo AP Local (ESP32 como Roteador + Broker Local no Notebook)
 
 Neste modo, **não é necessária internet** nem hotspot de celular: a própria ESP32 cria a rede Wi-Fi e o notebook hospeda o painel web e o broker MQTT local (TCP `1883` + WebSocket `9001`).
@@ -197,7 +208,7 @@ Neste modo, **não é necessária internet** nem hotspot de celular: a própria 
    - O terminal exibirá o IP do notebook na rede da ESP32 (ex.: `192.168.4.2`) e o endereço pronto para abrir nos celulares (`http://192.168.4.2:5173/`).
    - *Alternativa com Eclipse Mosquitto*: se preferir usar o Mosquitto instalado na máquina em vez do broker Node embutido, rode `mosquitto -c broker/mosquitto.conf -v` em um terminal e `npm run dev` em `web/` no outro.
 5. **Conecte os celulares** no Wi-Fi **`Galao-20L`** (senha `galao1234`). Se o celular avisar *"Sem conexão com a internet"*, toque em **"Manter conectado"**.
-6. **Acesse o painel** pelo navegador no notebook (`http://localhost:5173/`) ou nos celulares (`http://192.168.4.2:5173/` — ou o IP exibido no terminal). Em redes privadas HTTP, o painel detecta automaticamente `ws://<host>:9001`; em HTTPS/domínio público, usa `wss://broker.emqx.io:8084/mqtt`.
+6. **Acesse o painel** pelo navegador em **HTTP** no notebook (`http://localhost:5173/`) ou nos celulares (`http://192.168.4.2:5173/` — ou o IP exibido no terminal). Como o padrão do painel é **EMQX público (WSS)**, abra **Configurações → Conexão MQTT**, clique em **Broker local (auto)** (`ws://<host>:9001`) e em **Salvar e conectar**.
 
 ---
 
