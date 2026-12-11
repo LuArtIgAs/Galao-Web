@@ -240,6 +240,75 @@ inline bool computeIdentifyLeds(uint32_t nowMs, uint32_t endMs, uint32_t periodM
     return ((nowMs / periodMs) % 2U) == 0U;
 }
 
+inline bool isValidApPassword(const char* pass) {
+    if (!pass) return false;
+    return strlen(pass) >= 8;
+}
+
+inline void selectApBrokerCandidate(
+    const char* primaryHost,
+    uint8_t ip1,
+    uint8_t ip2,
+    uint8_t ip3,
+    uint8_t scanStart,
+    uint8_t scanEnd,
+    uint8_t attemptIndex,
+    char* outHost,
+    size_t outCap
+) {
+    if (!outHost || outCap == 0) return;
+
+    char candidates[12][24];
+    size_t count = 0;
+
+    if (primaryHost && primaryHost[0] != '\0') {
+        copyTruncated(candidates[count], sizeof(candidates[count]), primaryHost);
+        ++count;
+    }
+
+    if (scanStart <= scanEnd) {
+        for (uint16_t oct = scanStart; oct <= scanEnd && count < 12; ++oct) {
+            if (oct < 2 || oct > 254) continue;
+            char ipBuf[24];
+            snprintf(
+                ipBuf,
+                sizeof(ipBuf),
+                "%u.%u.%u.%u",
+                static_cast<unsigned>(ip1),
+                static_cast<unsigned>(ip2),
+                static_cast<unsigned>(ip3),
+                static_cast<unsigned>(oct)
+            );
+            bool dup = false;
+            for (size_t i = 0; i < count; ++i) {
+                if (strcmp(candidates[i], ipBuf) == 0) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                copyTruncated(candidates[count], sizeof(candidates[count]), ipBuf);
+                ++count;
+            }
+        }
+    }
+
+    if (count == 0) {
+        snprintf(
+            outHost,
+            outCap,
+            "%u.%u.%u.2",
+            static_cast<unsigned>(ip1),
+            static_cast<unsigned>(ip2),
+            static_cast<unsigned>(ip3)
+        );
+        return;
+    }
+
+    size_t selected = static_cast<size_t>(attemptIndex) % count;
+    copyTruncated(outHost, outCap, candidates[selected]);
+}
+
 } // namespace galao
 
 #endif // PROVISIONING_LOGIC_H

@@ -14,12 +14,14 @@ import {
   type StagePaletteKey,
   type ThemeMode,
   createEmptyDeviceState,
+  getDefaultLocalBrokerUrl,
   getParentNamespace,
   getTopics,
   sanitizePrefix,
 } from "@/lib/mqttTypes";
 
-const STORAGE_KEY = "galao_iot_mqtt_settings_v1";
+const STORAGE_KEY = "galao_iot_mqtt_settings_v2";
+const LEGACY_STORAGE_KEY = "galao_iot_mqtt_settings_v1";
 const THEME_STORAGE_KEY = "galao_iot_theme_v1";
 
 function unpackSensors(mask: number): [number, number, number, number] {
@@ -214,23 +216,34 @@ function normalizeDevicesList(
 }
 
 function loadSettings(): GalaoSettings {
+  const defaultBrokerUrl = getDefaultLocalBrokerUrl();
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_SETTINGS, devices: [{ ...DEFAULT_DEVICE }] };
+    const rawV2 = localStorage.getItem(STORAGE_KEY);
+    const rawLegacy = rawV2 ? null : localStorage.getItem(LEGACY_STORAGE_KEY);
+    const raw = rawV2 ?? rawLegacy;
+    if (!raw) {
+      return {
+        ...DEFAULT_SETTINGS,
+        brokerUrl: defaultBrokerUrl,
+        devices: [{ ...DEFAULT_DEVICE }],
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<GalaoSettings>;
     const legacyPrefix = sanitizePrefix(parsed.topicPrefix || "");
     const devices = normalizeDevicesList(parsed.devices, legacyPrefix);
     const selected =
       devices.find((d) => d.id === parsed.selectedDeviceId) || devices[0];
 
+    const brokerUrl =
+      rawV2 && typeof parsed.brokerUrl === "string" && parsed.brokerUrl.trim()
+        ? parsed.brokerUrl.trim()
+        : defaultBrokerUrl;
+
     return {
-      brokerUrl:
-        typeof parsed.brokerUrl === "string" && parsed.brokerUrl.trim()
-          ? parsed.brokerUrl.trim()
-          : DEFAULT_SETTINGS.brokerUrl,
+      brokerUrl,
       topicPrefix: selected.topicPrefix,
-      username: typeof parsed.username === "string" ? parsed.username : "",
-      password: typeof parsed.password === "string" ? parsed.password : "",
+      username: rawV2 && typeof parsed.username === "string" ? parsed.username : "",
+      password: rawV2 && typeof parsed.password === "string" ? parsed.password : "",
       alertThreshold: parsed.alertThreshold === 0 ? 0 : 5,
       soundEnabled: Boolean(parsed.soundEnabled),
       rippleOnClick:
@@ -245,7 +258,11 @@ function loadSettings(): GalaoSettings {
       selectedDeviceId: selected.id,
     };
   } catch {
-    return { ...DEFAULT_SETTINGS, devices: [{ ...DEFAULT_DEVICE }] };
+    return {
+      ...DEFAULT_SETTINGS,
+      brokerUrl: defaultBrokerUrl,
+      devices: [{ ...DEFAULT_DEVICE }],
+    };
   }
 }
 

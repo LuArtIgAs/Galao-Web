@@ -21,12 +21,13 @@ import { LiquidSwitch } from "@/components/ui/glasscn/liquid-switch";
 import { ItemActions, ItemContent, ItemTitle } from "@/components/ui/item";
 import { SelectItem, SelectValue } from "@/components/ui/select";
 import {
-  DEFAULT_SETTINGS,
+  LOCAL_AP_BROKER_URL,
   type GalaoDevice,
   type GalaoSettings,
   type NormalizedTelemetry,
   type ThemeMode,
   formatUptime,
+  getDefaultLocalBrokerUrl,
   getTopics,
   sanitizePrefix,
 } from "@/lib/mqttTypes";
@@ -144,7 +145,7 @@ export function SettingsDialog({
     );
     const next: GalaoSettings = {
       ...settings,
-      brokerUrl: brokerUrl.trim() || DEFAULT_SETTINGS.brokerUrl,
+      brokerUrl: brokerUrl.trim() || getDefaultLocalBrokerUrl(),
       topicPrefix: cleanPrefix,
       devices: nextDevices,
       username: username.trim(),
@@ -544,10 +545,10 @@ export function SettingsDialog({
           </form>
 
           <p className="text-xs text-muted-foreground">
-            ESP novo ou sem Wi-Fi: conecte na rede{" "}
-            <code className="num">Galao-&lt;MAC&gt;</code> (ou segure{" "}
-            <code className="num">BOOT</code> 3 s) e acesse{" "}
-            <code className="num">192.168.4.1</code>.
+            Modo AP Local (<code className="num">NETWORK_MODE_AP = 1</code>): a ESP32 cria o Wi-Fi{" "}
+            <code className="num">Galao-20L</code> (<code className="num">192.168.4.1</code>) sem internet.
+            Em modo STA, segure <code className="num">BOOT</code> por 3 s para abrir o portal{" "}
+            <code className="num">Galao-&lt;MAC&gt;</code>.
           </p>
         </section>
 
@@ -566,6 +567,22 @@ export function SettingsDialog({
                 type="button"
                 size="sm"
                 glassVariant="clear"
+                onClick={() => setBrokerUrl(getDefaultLocalBrokerUrl())}
+              >
+                Broker local (auto)
+              </GlassButton>
+              <GlassButton
+                type="button"
+                size="sm"
+                glassVariant="clear"
+                onClick={() => setBrokerUrl(LOCAL_AP_BROKER_URL)}
+              >
+                AP ESP32 (192.168.4.2)
+              </GlassButton>
+              <GlassButton
+                type="button"
+                size="sm"
+                glassVariant="clear"
                 onClick={() => setBrokerUrl("wss://broker.emqx.io:8084/mqtt")}
               >
                 EMQX público (WSS)
@@ -577,14 +594,6 @@ export function SettingsDialog({
                 onClick={() => setBrokerUrl("wss://broker.hivemq.com:8884/mqtt")}
               >
                 HiveMQ público (WSS)
-              </GlassButton>
-              <GlassButton
-                type="button"
-                size="sm"
-                glassVariant="clear"
-                onClick={() => setBrokerUrl("ws://localhost:9001")}
-              >
-                Mosquitto local (WS)
               </GlassButton>
             </GlassButtonGroup>
           </div>
@@ -604,7 +613,7 @@ export function SettingsDialog({
                 required
                 value={brokerUrl}
                 onChange={(e) => setBrokerUrl(e.target.value)}
-                placeholder="wss://broker.emqx.io:8084/mqtt"
+                placeholder={LOCAL_AP_BROKER_URL}
               />
             </div>
 

@@ -7,20 +7,63 @@
 #include "provisioning_logic.h"
 #include "captive_portal.h"
 
+#ifndef NETWORK_MODE_AP
+#define NETWORK_MODE_AP 1
+#endif
+
+#ifndef AP_WIFI_SSID
+#define AP_WIFI_SSID "Galao-20L"
+#endif
+
+#ifndef AP_WIFI_PASSWORD
+#define AP_WIFI_PASSWORD "galao1234"
+#endif
+
+#ifndef AP_IP_OCTET_1
+#define AP_IP_OCTET_1 192
+#define AP_IP_OCTET_2 168
+#define AP_IP_OCTET_3 4
+#define AP_IP_OCTET_4 1
+#endif
+
+#ifndef AP_MQTT_HOST
+#define AP_MQTT_HOST "192.168.4.2"
+#endif
+
+#ifndef AP_MQTT_PORT
+#define AP_MQTT_PORT 1883
+#endif
+
+#ifndef AP_MQTT_AUTO_SCAN
+#define AP_MQTT_AUTO_SCAN 1
+#endif
+
+#ifndef AP_MQTT_SCAN_START_OCTET
+#define AP_MQTT_SCAN_START_OCTET 2
+#endif
+
+#ifndef AP_MQTT_SCAN_END_OCTET
+#define AP_MQTT_SCAN_END_OCTET 6
+#endif
+
+#ifndef AP_MQTT_RECONNECT_INTERVAL_MS
+#define AP_MQTT_RECONNECT_INTERVAL_MS 2500
+#endif
+
 #ifndef USE_MAC_TOPIC
 #define USE_MAC_TOPIC 1
 #endif
 
 #ifndef PORTAL_BUTTON_PIN
-static const int PORTAL_BUTTON_PIN = 0;
+#define PORTAL_BUTTON_PIN 0
 #endif
 
 #ifndef WIFI_PORTAL_TIMEOUT_MS
-static const uint32_t WIFI_PORTAL_TIMEOUT_MS = 15000;
+#define WIFI_PORTAL_TIMEOUT_MS 15000
 #endif
 
 #ifndef IDENTIFY_DURATION_MS
-static const uint32_t IDENTIFY_DURATION_MS = 5000;
+#define IDENTIFY_DURATION_MS 5000
 #endif
 
 using namespace galao;
@@ -44,6 +87,9 @@ char topicTelemetry[96];
 char topicStatus[96];
 char topicCmd[96];
 char mqttClientId[48];
+char activeMqttHost[65];
+uint8_t apBrokerAttemptIndex   = 0;
+uint8_t lastApStationCount     = 0xFF;
 
 bool     identifyActive        = false;
 uint32_t identifyEndMs         = 0;
@@ -216,14 +262,20 @@ void publishOnlineStatus() {
     escapeJsonString(deviceCfg.wifiSsid, escapedSsid, sizeof(escapedSsid));
 
     char payload[320];
+#if NETWORK_MODE_AP == 1
+    IPAddress ip = WiFi.softAPIP();
+    long rssiVal = 0;
+#else
     IPAddress ip = WiFi.localIP();
+    long rssiVal = static_cast<long>(WiFi.RSSI());
+#endif
     int written = snprintf(
         payload, sizeof(payload),
         "{\"online\":true,\"name\":\"%s\",\"mac\":\"%s\",\"ip\":\"%u.%u.%u.%u\",\"rssi\":%ld,\"wifi_ssid\":\"%s\",\"fw\":\"%s\"}",
         escapedName,
         macSuffix,
         ip[0], ip[1], ip[2], ip[3],
-        static_cast<long>(WiFi.RSSI()),
+        rssiVal,
         escapedSsid,
         FIRMWARE_VERSION
     );
@@ -380,12 +432,20 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
             identifyEndMs = millis() + IDENTIFY_DURATION_MS;
             Serial.println("[IDENTIFY] Piscando LEDs para identificacao fisica...");
         } else if (cmd.action == CommandAction::WIFI_PORTAL) {
+#if NETWORK_MODE_AP == 1
+            Serial.println("[AP] Modo AP local ativo; Captive Portal desativado.");
+#else
             portal.start(apSsid, deviceCfg, macSuffix, true);
+#endif
         } else if (cmd.action == CommandAction::RESET_WIFI) {
+#if NETWORK_MODE_AP == 1
+            Serial.println("[AP] Modo AP local ativo; reset_wifi ignorado.");
+#else
             clearWifiCredentials();
             deviceCfg.wifiSsid[0] = '\0';
             deviceCfg.wifiPass[0] = '\0';
             portal.start(apSsid, deviceCfg, macSuffix, true);
+#endif
         }
     }
 
@@ -399,6 +459,9 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
     }
 
     if (cmd.hasWifiSsid && cmd.wifiSsid[0] != '\0') {
+#if NETWORK_MODE_AP == 1
+        Serial.println("[AP] Modo AP local ativo; wifi_ssid ignorado.");
+#else
         copyTruncated(deviceCfg.wifiSsid, sizeof(deviceCfg.wifiSsid), cmd.wifiSsid);
         if (cmd.hasWifiPass) {
             copyTruncated(deviceCfg.wifiPass, sizeof(deviceCfg.wifiPass), cmd.wifiPass);
@@ -409,6 +472,7 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
         pendingRestart = true;
         restartAtMs = millis() + 800;
         Serial.printf("[CFG] Novo Wi-Fi salvo (%s). Reiniciando...\n", deviceCfg.wifiSsid);
+#endif
     }
 
     if (cmd.hasMqttNamespace) {
@@ -431,6 +495,106 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
 }
 
 void maintainConnectivity(uint32_t now) {
+    if (pendingRestart && static_cast<int32_t>(now - restartAtMs) >= 0) {
+        Serial.println("[CFG] Reiniciando ESP32...");
+        delay(50);
+        ESP.restart();
+    }
+
+#if NETWORK_MODE_AP == 1
+    uint8_t stations = WiFi.softAPgetStationNum();
+    if (stations != lastApStationCount) {
+        lastApStationCount = stations;
+        Serial.printf(
+            "[AP] Dispositivos conectados em '%s': %u\n",
+            deviceCfg.wifiSsid,
+            static_cast<unsigned>(stations)
+        );
+    }
+
+    if (stations == 0) {
+        if (mqttClient.connected()) {
+            mqttClient.disconnect();
+        }
+        apBrokerAttemptIndex = 0;
+        return;
+    }
+
+    if (!mqttClient.connected()) {
+        if (now - lastMqttReconnectMs >= AP_MQTT_RECONNECT_INTERVAL_MS) {
+            lastMqttReconnectMs = now;
+
+#if AP_MQTT_AUTO_SCAN == 1
+            selectApBrokerCandidate(
+                deviceCfg.mqttHost,
+                AP_IP_OCTET_1,
+                AP_IP_OCTET_2,
+                AP_IP_OCTET_3,
+                AP_MQTT_SCAN_START_OCTET,
+                AP_MQTT_SCAN_END_OCTET,
+                apBrokerAttemptIndex,
+                activeMqttHost,
+                sizeof(activeMqttHost)
+            );
+            apBrokerAttemptIndex = static_cast<uint8_t>(apBrokerAttemptIndex + 1);
+#else
+            copyTruncated(activeMqttHost, sizeof(activeMqttHost), deviceCfg.mqttHost);
+#endif
+
+            mqttClient.setServer(activeMqttHost, deviceCfg.mqttPort);
+            Serial.printf(
+                "[MQTT-AP] Conectando ao broker local %s:%u...\n",
+                activeMqttHost,
+                static_cast<unsigned>(deviceCfg.mqttPort)
+            );
+
+            bool connected = false;
+            const char* willPayload = "{\"online\":false}";
+            if (strlen(deviceCfg.mqttUser) > 0) {
+                connected = mqttClient.connect(
+                    mqttClientId,
+                    deviceCfg.mqttUser,
+                    deviceCfg.mqttPass,
+                    topicStatus,
+                    1,
+                    true,
+                    willPayload
+                );
+            } else {
+                connected = mqttClient.connect(
+                    mqttClientId,
+                    topicStatus,
+                    1,
+                    true,
+                    willPayload
+                );
+            }
+
+            if (connected) {
+                Serial.printf(
+                    "[MQTT-AP] Conectado ao broker local %s:%u!\n",
+                    activeMqttHost,
+                    static_cast<unsigned>(deviceCfg.mqttPort)
+                );
+                copyTruncated(deviceCfg.mqttHost, sizeof(deviceCfg.mqttHost), activeMqttHost);
+                apBrokerAttemptIndex = 0;
+                mqttClient.subscribe(topicCmd, 1);
+                publishOnlineStatus();
+                forceImmediatePublish = true;
+            } else {
+                Serial.printf(
+                    "[MQTT-AP] Falha em %s:%u (rc=%d).\n",
+                    activeMqttHost,
+                    static_cast<unsigned>(deviceCfg.mqttPort),
+                    mqttClient.state()
+                );
+            }
+        }
+        return;
+    }
+
+    mqttClient.loop();
+#else
     if (digitalRead(PORTAL_BUTTON_PIN) == LOW) {
         if (bootBtnPressedSinceMs == 0) {
             bootBtnPressedSinceMs = now;
@@ -439,12 +603,6 @@ void maintainConnectivity(uint32_t now) {
         }
     } else {
         bootBtnPressedSinceMs = 0;
-    }
-
-    if (pendingRestart && static_cast<int32_t>(now - restartAtMs) >= 0) {
-        Serial.println("[CFG] Reiniciando ESP32...");
-        delay(50);
-        ESP.restart();
     }
 
     portal.loop(now);
@@ -520,6 +678,7 @@ void maintainConnectivity(uint32_t now) {
     }
 
     mqttClient.loop();
+#endif
 }
 
 // ============================================================================
@@ -595,7 +754,47 @@ void setup() {
     applyLedOutputs(lastResult);
     recordSnapshot(lastResult);
 
-    // Inicia Wi-Fi ou abre Captive Portal se sem rede configurada
+    // Inicia rede (Modo AP Local sem internet ou STA com Captive Portal)
+#if NETWORK_MODE_AP == 1
+    copyTruncated(deviceCfg.wifiSsid, sizeof(deviceCfg.wifiSsid), AP_WIFI_SSID);
+    copyTruncated(deviceCfg.mqttHost, sizeof(deviceCfg.mqttHost), AP_MQTT_HOST);
+    deviceCfg.mqttPort = static_cast<uint16_t>(AP_MQTT_PORT);
+    copyTruncated(activeMqttHost, sizeof(activeMqttHost), deviceCfg.mqttHost);
+
+    mqttClient.setServer(deviceCfg.mqttHost, deviceCfg.mqttPort);
+    mqttClient.setBufferSize(MQTT_BUFFER_SIZE);
+    mqttClient.setSocketTimeout(1);
+    mqttClient.setCallback(onMqttMessage);
+
+    WiFi.mode(WIFI_AP);
+    IPAddress apIp(AP_IP_OCTET_1, AP_IP_OCTET_2, AP_IP_OCTET_3, AP_IP_OCTET_4);
+    IPAddress apSubnet(255, 255, 255, 0);
+    WiFi.softAPConfig(apIp, apIp, apSubnet);
+
+    const char* apPass = isValidApPassword(AP_WIFI_PASSWORD) ? AP_WIFI_PASSWORD : nullptr;
+    bool apStarted = WiFi.softAP(AP_WIFI_SSID, apPass);
+    delay(100);
+    IPAddress activeApIp = WiFi.softAPIP();
+
+    Serial.println("====================================================================");
+    Serial.println("  Monitoramento IoT de Galao 20L - ESP32-S3 + ECC + MQTT (AP LOCAL)");
+    Serial.printf("  Galao     : %s (MAC %s)\n", deviceCfg.deviceName, macSuffix);
+    Serial.printf("  Wi-Fi AP  : %s (%s) -> %u.%u.%u.%u [%s]\n",
+                  AP_WIFI_SSID,
+                  apPass ? "WPA2" : "ABERTA",
+                  activeApIp[0], activeApIp[1], activeApIp[2], activeApIp[3],
+                  apStarted ? "ATIVO" : "ERRO");
+    Serial.printf("  Broker    : %s:%u (auto-scan=%s)\n",
+                  deviceCfg.mqttHost,
+                  static_cast<unsigned>(deviceCfg.mqttPort),
+                  AP_MQTT_AUTO_SCAN ? "ON" : "OFF");
+    Serial.printf("  Client ID : %s\n", mqttClientId);
+    Serial.printf("  Telemetria: %s\n", topicTelemetry);
+    Serial.printf("  Status LWT: %s\n", topicStatus);
+    Serial.printf("  Comandos  : %s\n", topicCmd);
+    Serial.println("====================================================================");
+#else
+    copyTruncated(activeMqttHost, sizeof(activeMqttHost), deviceCfg.mqttHost);
     mqttClient.setServer(deviceCfg.mqttHost, deviceCfg.mqttPort);
     mqttClient.setBufferSize(MQTT_BUFFER_SIZE);
     mqttClient.setCallback(onMqttMessage);
@@ -618,6 +817,7 @@ void setup() {
     Serial.printf("  Status LWT: %s\n", topicStatus);
     Serial.printf("  Comandos  : %s\n", topicCmd);
     Serial.println("====================================================================");
+#endif
     printSerialStatus(lastResult);
 }
 
